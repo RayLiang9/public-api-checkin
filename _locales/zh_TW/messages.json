@@ -1,0 +1,5 @@
+{
+  "extName": { "message": "公開 API 簽到" },
+  "extDescription": { "message": "在瀏覽器中手動執行公開 API 服務的每日簽到並查看額度。" },
+  "actionTitle": { "message": "公開 API 簽到" }
+}

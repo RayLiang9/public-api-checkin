@@ -1,0 +1,5 @@
+{
+  "extName": { "message": "Public API Check-in" },
+  "extDescription": { "message": "Manually check in to public API services and view balances in your browser." },
+  "actionTitle": { "message": "Public API Check-in" }
+}

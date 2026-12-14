@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>多站签到</title>
+    <link rel="stylesheet" href="popup.css">
+    <script type="module" src="popup.js"></script>
+  </head>
+  <body>
+    <header class="header">
+      <div class="header-top">
+        <div class="header-brand">
+          <img src="../icons/icon48.png" width="32" height="32" alt="">
+          <h1 data-i18n="ui.headerTitle">多站签到</h1>
+        </div>
+        <div class="header-actions">
+          <label class="language-picker">
+            <span class="visually-hidden" data-i18n="ui.languageLabel">语言</span>
+            <select id="locale-select" data-i18n-aria-label="ui.languageLabel" aria-label="语言">
+              <option value="zh-CN">简体中文</option>
+              <option value="zh-TW">繁體中文</option>
+              <option value="en">English</option>
+            </select>
+          </label>
+          <button id="check-all" class="check-all-btn" type="button" disabled data-i18n="ui.checkAll">全部签到</button>
+        </div>
+      </div>
+      <p id="summary-subtitle" class="header-subtitle" data-i18n="ui.headerSubtitleDefault">选择站点后点击全部签到</p>
+    </header>
+
+    <main>
+      <section class="sites-overview" data-i18n-aria-label="ui.sitesOverviewAria" aria-label="签到站点列表">
+        <div id="site-grid" class="site-grid" role="tablist" data-i18n-aria-label="ui.siteGridAria" aria-label="选择查看的站点"></div>
+        <div class="other-sites" id="other-sites" hidden>
+          <label for="other-site" id="other-site-label">其他站点</label>
+          <select id="other-site"></select>
+        </div>
+        <details class="site-order-section" id="site-order-section">
+          <summary data-i18n="ui.siteOrderTitle">自定义站点顺序</summary>
+          <ol id="site-order-list" class="site-order-list"></ol>
+        </details>
+      </section>
+
+      <section class="status-panel" id="status-panel" aria-labelledby="status-title" aria-busy="true" data-status="loading">
+        <div class="status-top">
+          <div class="status-heading">
+            <span class="status-mark" id="status-mark" aria-hidden="true">·</span>
+            <h2 id="status-title" data-i18n="ui.loadingTitle">正在读取状态</h2>
+          </div>
+          <label class="site-toggle" data-i18n-title="ui.siteBatchTitle" title="将本站加入「全部签到」">
+            <span data-i18n="ui.siteBatchLabel">加入全部</span>
+            <input id="site-enabled" type="checkbox" role="switch" data-i18n-aria-label="ui.siteBatchTitle" aria-label="将本站加入「全部签到」" disabled>
+            <span class="mini-track" aria-hidden="true"></span>
+          </label>
+        </div>
+        <p id="status-message" role="status" aria-live="polite" data-i18n="ui.loadingMessage">连接当前浏览器的签到记录。</p>
+        <dl class="account-data">
+          <div><dt data-i18n="ui.labelSite">当前站点</dt><dd id="site-host">—</dd></div>
+          <div><dt data-i18n="ui.labelAccount">当前账号</dt><dd id="account">—</dd></div>
+          <div><dt><span id="balance-label" data-i18n="ui.labelLatestBalance">最近余额</span> <a id="platform-link" target="_blank" rel="noopener noreferrer" hidden></a></dt><dd id="balance">—</dd></div>
+        </dl>
+        <dl id="quota-comparison" class="quota-comparison" data-i18n-aria-label="ui.quotaComparisonAria" aria-label="本轮签到额度变化">
+          <div><dt data-i18n="ui.labelBefore">签到前</dt><dd id="quota-before">—</dd></div>
+          <div><dt id="after-label" data-i18n="ui.labelAfter">核对后</dt><dd id="quota-after">—</dd></div>
+          <div><dt id="change-label" data-i18n="ui.labelChange">余额变动</dt><dd id="quota-change">—</dd></div>
+        </dl>
+        <div class="quota-update"><span id="quota-checked" data-i18n="ui.noQuotaRecords">尚无额度记录</span><button id="refresh-balance" type="button" data-i18n="ui.refreshBalance">刷新额度</button></div>
+        <p id="balance-note" class="balance-note" hidden></p>
+      </section>
+
+      <section class="credentials-panel" id="credentials-panel" aria-labelledby="credentials-title" hidden>
+        <div class="credentials-head">
+          <div>
+            <h2 id="credentials-title" data-i18n="ui.credentialsTitleDefault">重登签到凭据</h2>
+            <p class="credentials-hint" id="credentials-hint" data-i18n="ui.credentialsHint">该站需退出并重新登录才会发放 $25；凭据仅存在本机扩展存储中。</p>
+          </div>
+          <span class="cred-badge" id="cred-badge" data-i18n="ui.credNotSet">未配置</span>
+        </div>
+        <div class="credentials-saved" id="credentials-saved" hidden>
+          <span id="cred-username-display">—</span>
+          <div class="cred-actions">
+            <button id="cred-edit" type="button" class="link-btn" data-i18n="ui.edit">修改</button>
+            <button id="cred-clear" type="button" class="link-btn danger" data-i18n="ui.clear">清除</button>
+          </div>
+        </div>
+        <form id="credentials-form" class="credentials-form" autocomplete="off">
+          <input id="cred-username" type="text" data-i18n-placeholder="ui.credUsernamePlaceholder" placeholder="用户名或邮箱（例如 user@example.com）" autocomplete="username" required>
+          <input id="cred-password" type="password" data-i18n-placeholder="ui.credPasswordPlaceholder" placeholder="登录密码（仅存本机，不展示明文）" autocomplete="current-password" required>
+          <div class="cred-form-actions">
+            <button id="cred-save" type="submit" class="button small primary" data-i18n="ui.saveCredentials">保存凭据</button>
+            <button id="cred-cancel" type="button" class="button small secondary" hidden data-i18n="ui.cancel">取消</button>
+          </div>
+        </form>
+      </section>
+
+      <div class="actions">
+        <button id="check-now" class="button primary" type="button" disabled>
+          <svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true"><path d="M15.8 7A6 6 0 1 0 16 12M16 3v4h-4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          <span id="check-label" data-i18n="ui.checkNowDefault">签到或核对</span>
+        </button>
+        <button id="open-console" class="button secondary" type="button"><span id="open-console-label" data-i18n="ui.openCheckinPage">打开签到页</span> <span aria-hidden="true">↗</span></button>
+      </div>
+
+      <section class="ledger-section" aria-labelledby="ledger-title">
+        <div class="section-heading"><h2 id="ledger-title" data-i18n="ui.ledgerTitle">每日额度记录</h2><span id="ledger-site-label" data-i18n="ui.ledgerCountDefault">最近 30 条</span></div>
+        <p class="empty-state" id="empty-ledger" data-i18n="ui.emptyLedger">签到前后余额会按周期保存在本机。</p>
+        <div class="ledger-scroll" tabindex="0" role="region" data-i18n-aria-label="ui.ledgerScrollAria" aria-label="每日额度记录，可滚动查看">
+          <table class="ledger-table">
+            <thead><tr><th scope="col" data-i18n="ui.colDate">日期</th><th scope="col" data-i18n="ui.colBefore">签到前</th><th scope="col" data-i18n="ui.colAfter">核对后</th><th scope="col" id="change-column" data-i18n="ui.colChange">余额变动</th></tr></thead>
+            <tbody id="quota-records"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <p id="feedback" class="feedback" role="status" aria-live="polite" hidden></p>
+
+      <details class="history-section">
+        <summary data-i18n="ui.historyTitle">最近执行记录</summary>
+        <p class="empty-state" id="empty-history" data-i18n="ui.emptyHistory">首次签到后，结果会显示在这里。</p>
+        <ol id="history" class="history-list"></ol>
+      </details>
+    </main>
+
+    <footer>
+      <span class="privacy-icon" aria-hidden="true">⌁</span>
+      <div class="footer-body">
+        <p><span data-i18n="ui.footerLine1">沿用各站浏览器登录 · 额度记录保存在本机</span><br><span data-i18n="ui.footerLine2">余额变动可能包含充值、赠额和消耗</span></p>
+        <nav class="footer-links" data-i18n-aria-label="ui.footerLinksAria" aria-label="相关链接">
+          <a id="link-source" href="https://github.com/RayLiang9/public-api-checkin" target="_blank" rel="noopener noreferrer" data-i18n="ui.linkSource">项目源码</a>
+        </nav>
+      </div>
+    </footer>
+  </body>
+</html>

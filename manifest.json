@@ -1,0 +1,45 @@
+{
+  "manifest_version": 3,
+  "default_locale": "zh_CN",
+  "name": "__MSG_extName__",
+  "version": "0.1.2",
+  "description": "__MSG_extDescription__",
+  "minimum_chrome_version": "120",
+  "permissions": ["storage", "scripting"],
+  "host_permissions": [
+    "https://anyrouter.top/*",
+    "https://sub.omniai.cc/*",
+    "https://xingchiapi.com/*",
+    "https://ai.chatflowsai.com/*",
+    "https://agentrouter.org/*",
+    "https://gogo.aiqingxiang.xyz/*",
+    "https://web.telegram.org/*",
+    "https://openminds.one/*",
+    "https://jarvisai.to/*",
+    "https://www.keyruo.com/*",
+    "https://keyruo.com/*"
+  ],
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "action": {
+    "default_title": "__MSG_actionTitle__",
+    "default_popup": "popup/popup.html",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "32": "icons/icon32.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "icons": {
+    "16": "icons/icon16.png",
+    "32": "icons/icon32.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "content_security_policy": {
+    "extension_pages": "script-src 'self'; object-src 'none'; base-uri 'none'"
+  }
+}

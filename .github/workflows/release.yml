@@ -1,0 +1,113 @@
+name: Release
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-main
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Compare version with published releases
+        id: version
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('node:fs');
+            const current = JSON.parse(fs.readFileSync('package.json', 'utf8')).version;
+
+            function parseVersion(value) {
+              const match = /^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/.exec(value);
+              if (!match) throw new Error(`Invalid semantic version: ${value}`);
+              return { core: match.slice(1, 4).map(Number), prerelease: match[4]?.split('.') ?? [] };
+            }
+
+            function compareVersions(left, right) {
+              const a = parseVersion(left);
+              const b = parseVersion(right);
+              for (let i = 0; i < 3; i++) {
+                if (a.core[i] !== b.core[i]) return a.core[i] > b.core[i] ? 1 : -1;
+              }
+              if (!a.prerelease.length || !b.prerelease.length) {
+                return a.prerelease.length === b.prerelease.length ? 0 : a.prerelease.length ? -1 : 1;
+              }
+              for (let i = 0; i < Math.max(a.prerelease.length, b.prerelease.length); i++) {
+                if (a.prerelease[i] === undefined) return -1;
+                if (b.prerelease[i] === undefined) return 1;
+                if (a.prerelease[i] === b.prerelease[i]) continue;
+                const aNumeric = /^\d+$/.test(a.prerelease[i]);
+                const bNumeric = /^\d+$/.test(b.prerelease[i]);
+                if (aNumeric && bNumeric) return Number(a.prerelease[i]) > Number(b.prerelease[i]) ? 1 : -1;
+                if (aNumeric !== bNumeric) return aNumeric ? -1 : 1;
+                return a.prerelease[i] > b.prerelease[i] ? 1 : -1;
+              }
+              return 0;
+            }
+
+            const releases = await github.paginate(github.rest.repos.listReleases, {
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              per_page: 100,
+            });
+            const published = releases.filter(release => !release.draft);
+            let latest = null;
+            for (const release of published) {
+              parseVersion(release.tag_name);
+              if (!latest || compareVersions(release.tag_name, latest) > 0) latest = release.tag_name;
+            }
+
+            const shouldRelease = !latest || compareVersions(current, latest) > 0;
+            core.info(`Current version: ${current}; latest published version: ${latest ?? 'none'}; publish: ${shouldRelease}`);
+            core.setOutput('version', current);
+            core.setOutput('should_release', String(shouldRelease));
+
+      - name: Build release archive
+        if: steps.version.outputs.should_release == 'true'
+        run: npm run release
+
+      - name: Publish GitHub Release
+        if: steps.version.outputs.should_release == 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.version.outputs.version }}
+          name: v${{ steps.version.outputs.version }}
+          generate_release_notes: true
+          files: dist/public-api-checkin-v${{ steps.version.outputs.version }}.zip
+
+      - name: Keep the three most recent releases
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const releases = await github.paginate(github.rest.repos.listReleases, {
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              per_page: 100,
+            });
+            const published = releases
+              .filter(release => !release.draft)
+              .sort((a, b) => new Date(b.published_at ?? b.created_at) - new Date(a.published_at ?? a.created_at));
+            for (const release of published.slice(3)) {
+              core.info(`Deleting old release ${release.tag_name}`);
+              await github.rest.repos.deleteRelease({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                release_id: release.id,
+              });
+            }

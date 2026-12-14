@@ -1,0 +1,542 @@
+import { SITES, DEFAULT_SITE_ID, STORAGE_KEY, normalizeSettings, formatTime, formatQuota, formatQuotaChange } from "../lib/core.js";
+import { latestQuotaRecord } from "../lib/quota-ledger.js";
+import {
+  t, setLocale, localizeSiteName, localizeSiteScheduleNote, formatResultMessage
+} from "../lib/i18n.js";
+import { describeCredit, renderQuotaSummary, renderQuotaRecords } from "./quota-view.js";
+
+const $ = id => document.getElementById(id);
+
+let currentState;
+let requesting = false;
+let requestingAll = false;
+let saving = false;
+let refreshingBalance = false;
+let editingCredSiteId = null;
+
+function statusLabel(status) {
+  return t(`status.${status}`);
+}
+
+function applyLabels() {
+  document.title = t("ui.pageTitle");
+
+  for (const el of document.querySelectorAll("[data-i18n]")) {
+    el.textContent = t(el.dataset.i18n);
+  }
+  for (const el of document.querySelectorAll("[data-i18n-aria-label]")) {
+    el.setAttribute("aria-label", t(el.dataset.i18nAriaLabel));
+  }
+  for (const el of document.querySelectorAll("[data-i18n-title]")) {
+    el.title = t(el.dataset.i18nTitle);
+  }
+  for (const el of document.querySelectorAll("[data-i18n-placeholder]")) {
+    el.placeholder = t(el.dataset.i18nPlaceholder);
+  }
+}
+
+async function send(type, extra = {}) {
+  const response = await chrome.runtime.sendMessage({ type, ...extra });
+  if (!response?.ok) throw new Error(response?.error || t("ui.connectFailed"));
+  return response.value;
+}
+
+function feedback(message, error = false) {
+  $("feedback").textContent = message;
+  $("feedback").dataset.error = String(error);
+  $("feedback").hidden = !message;
+}
+
+function evaluateSiteStatus(siteState, globalRunning) {
+  const result = siteState.lastResult;
+  const complete = Boolean(siteState.account?.id && siteState.completed?.[siteState.account.id] === siteState.today);
+  const record = latestQuotaRecord(siteState, siteState.account?.id, siteState.today);
+  const currency = siteState.site?.currency || "USD";
+  const credit = describeCredit(record, currency);
+  const verified = credit.kind === "increased" || credit.kind === "confirmed";
+  const isSiteRunning = Boolean(globalRunning && (!globalRunning.siteId || globalRunning.siteId === siteState.site.id));
+  const resultToday = result?.day === siteState.today;
+  const warning = resultToday && result && !["success", "already", "ready"].includes(result.status);
+  const included = siteState.enabled;
+
+  const mark = isSiteRunning ? "↻" : warning ? "!" : verified ? "✓" : complete ? "?" : "·";
+  const tone = isSiteRunning ? "running" : warning ? "warning" : verified ? "success" : complete ? "warning" : "neutral";
+  const shortLabel = isSiteRunning ? t("ui.shortChecking")
+    : warning ? (result.status === "login_required"
+      ? t("ui.shortLoginNeeded")
+      : result.status === "verification_required"
+        ? t("ui.shortVerifyNeeded")
+        : t("ui.shortIssue"))
+    : verified ? t("ui.shortDone")
+    : complete ? t("ui.shortPendingVerify")
+    : t("ui.shortWaiting");
+  const latestBalance = result?.account?.id && result.account.id === siteState.account?.id
+    ? result.balanceQuota : null;
+  const balance = latestBalance ?? record?.afterQuota;
+  const platform = siteState.platformBalance;
+  const balanceText = platform?.status === "ready" ? formatQuota(platform.quota)
+    : balance != null ? formatQuota(balance, currency)
+    : siteState.site.id !== "jarvis" && record?.reportedRewardQuota != null ? formatQuotaChange(record.reportedRewardQuota, currency)
+    : siteState.account?.username ? siteState.account.username
+    : t("ui.notConnected");
+  const detailBalance = siteState.site.balanceOrigins
+    ? platform?.status === "ready" ? formatQuota(platform.quota)
+      : t(platform?.status === "login_required" ? "ui.platformLogin" : platform ? "ui.platformUnavailable" : "ui.refreshBalance")
+    : formatQuota(balance, currency);
+
+  return { result, complete, record, credit, verified, isSiteRunning, warning, included, mark, tone, shortLabel, balanceText, detailBalance };
+}
+
+async function selectSite(siteId) {
+  if (!siteId || currentState?.selectedSiteId === siteId) return;
+  feedback("");
+  try {
+    render(await send("SELECT_SITE", { siteId }));
+  } catch (error) {
+    if (currentState) render(currentState);
+    feedback(error.message, true);
+  }
+}
+
+$("other-site").addEventListener("change", event => selectSite(event.target.value));
+
+function renderSiteGrid(state) {
+  const grid = $("site-grid");
+  grid.replaceChildren();
+  const selectedId = state.selectedSiteId || DEFAULT_SITE_ID;
+  const orderedSites = normalizeSettings(state.settings).siteOrder.map(id => state.sites[id].site);
+  const other = orderedSites.filter(site => !state.sites[site.id].enabled);
+  const enabledCount = SITES.length - other.length;
+  const select = $("other-site");
+  $("other-sites").hidden = !other.length;
+  $("other-site-label").textContent = enabledCount
+    ? t("ui.otherSites", { count: other.length }) : t("ui.chooseSite");
+  const placeholder = new Option(t("ui.chooseOther"), "");
+  placeholder.disabled = true;
+  select.replaceChildren(placeholder, ...other.map(site => new Option(localizeSiteName(site), site.id)));
+  select.value = state.sites[selectedId].enabled ? "" : selectedId;
+  let doneCount = 0;
+
+  for (const site of orderedSites) {
+    const siteState = state.sites[site.id];
+    if (!siteState.enabled) continue;
+    const info = evaluateSiteStatus(siteState, state.running);
+    if (info.complete) doneCount++;
+
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "site-card";
+    button.role = "tab";
+    button.dataset.siteId = site.id;
+    button.dataset.selected = String(site.id === selectedId);
+    button.setAttribute("aria-selected", String(site.id === selectedId));
+
+    const head = document.createElement("div");
+    head.className = "site-card-head";
+    const dot = document.createElement("span");
+    dot.className = "site-dot";
+    dot.dataset.tone = info.tone;
+    dot.textContent = info.mark;
+    dot.setAttribute("aria-hidden", "true");
+    const name = document.createElement("span");
+    name.className = "site-name";
+    name.textContent = localizeSiteName(site);
+    head.append(dot, name);
+    if (site.resetHour === 12) {
+      const tag = document.createElement("span");
+      tag.className = "site-tag";
+      tag.textContent = "12:00";
+      tag.title = t("ui.tagResetNoonTitle");
+      head.append(tag);
+    } else if (site.requiresCredentials) {
+      const tag = document.createElement("span");
+      tag.className = "site-tag";
+      tag.textContent = t("ui.tagRelogin");
+      tag.title = t("ui.tagReloginTitle");
+      head.append(tag);
+    } else if (site.protocol === "telegram-bot-checkin") {
+      const tag = document.createElement("span");
+      tag.className = "site-tag";
+      tag.textContent = t("ui.tagTelegram");
+      tag.title = t("ui.tagTelegramTitle");
+      head.append(tag);
+    }
+
+    const meta = document.createElement("div");
+    meta.className = "site-card-meta";
+    const balance = document.createElement("span");
+    balance.className = "site-card-balance";
+    balance.textContent = info.balanceText;
+    const stateSpan = document.createElement("span");
+    stateSpan.className = "site-card-state";
+    stateSpan.dataset.tone = info.tone;
+    stateSpan.textContent = info.shortLabel;
+    meta.append(balance, stateSpan);
+
+    button.append(head, meta);
+    button.addEventListener("click", () => selectSite(site.id));
+    grid.append(button);
+  }
+
+  $("summary-subtitle").textContent = enabledCount > 0
+    ? t("ui.summaryProgress", { done: doneCount, enabled: enabledCount })
+    : t("ui.summaryPaused");
+}
+
+function renderSiteOrder(state) {
+  const list = $("site-order-list");
+  const focusedButton = list.contains(document.activeElement) ? {
+    siteId: document.activeElement.dataset.siteId,
+    direction: document.activeElement.dataset.direction
+  } : null;
+  const order = normalizeSettings(state.settings).siteOrder;
+  list.replaceChildren();
+  order.forEach((siteId, index) => {
+    const item = document.createElement("li");
+    item.draggable = !saving && !state.running;
+    item.dataset.siteId = siteId;
+    item.title = t("ui.dragSite", { site: localizeSiteName(siteId) });
+    item.addEventListener("dragstart", event => {
+      event.dataTransfer.effectAllowed = "move";
+      event.dataTransfer.setData("text/plain", siteId);
+      item.dataset.dragging = "true";
+    });
+    item.addEventListener("dragend", () => { delete item.dataset.dragging; });
+    item.addEventListener("dragover", event => {
+      event.preventDefault();
+      event.dataTransfer.dropEffect = "move";
+    });
+    item.addEventListener("drop", event => {
+      event.preventDefault();
+      const draggedId = event.dataTransfer.getData("text/plain");
+      const from = order.indexOf(draggedId);
+      const to = order.indexOf(siteId);
+      if (from < 0 || to < 0 || from === to) return;
+      const siteOrder = [...order];
+      siteOrder.splice(to, 0, siteOrder.splice(from, 1)[0]);
+      void saveSettings({ siteOrder });
+    });
+    const name = document.createElement("span");
+    name.className = "site-order-name";
+    name.textContent = localizeSiteName(siteId);
+    item.append(name);
+    for (const direction of [-1, 1]) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.textContent = direction < 0 ? "↑" : "↓";
+      button.dataset.siteId = siteId;
+      button.dataset.direction = String(direction);
+      button.setAttribute("aria-label", t(direction < 0 ? "ui.moveSiteUp" : "ui.moveSiteDown", { site: localizeSiteName(siteId) }));
+      button.title = button.getAttribute("aria-label");
+      button.disabled = saving || Boolean(state.running) || index + direction < 0 || index + direction >= order.length;
+      button.addEventListener("click", () => {
+        const siteOrder = [...order];
+        [siteOrder[index], siteOrder[index + direction]] = [siteOrder[index + direction], siteOrder[index]];
+        void saveSettings({ siteOrder });
+      });
+      item.append(button);
+    }
+    list.append(item);
+  });
+  if (focusedButton) {
+    const buttons = [...list.querySelectorAll("button")];
+    const target = buttons.find(button => button.dataset.siteId === focusedButton.siteId && button.dataset.direction === focusedButton.direction);
+    (target?.disabled ? buttons.find(button => button.dataset.siteId === focusedButton.siteId && !button.disabled) : target)?.focus();
+  }
+}
+
+function renderHistory(history) {
+  const list = $("history");
+  list.replaceChildren();
+  $("empty-history").hidden = history.length > 0;
+  for (const result of history.slice(0, 4)) {
+    const item = document.createElement("li");
+    const ok = ["success", "already"].includes(result.status);
+    const mark = document.createElement("span");
+    mark.className = "history-mark";
+    mark.dataset.ok = String(ok);
+    mark.textContent = ok ? "✓" : "!";
+    mark.setAttribute("aria-hidden", "true");
+    const main = document.createElement("div");
+    main.className = "history-main";
+    const title = document.createElement("p");
+    title.className = "history-title";
+    const label = statusLabel(result.status);
+    title.textContent = label !== `status.${result.status}` ? label : t("ui.historyFallbackTitle");
+    const detail = document.createElement("p");
+    detail.className = "history-detail";
+    const text = formatResultMessage(result);
+    detail.textContent = result.account?.username ? `${result.account.username} · ${text}` : text;
+    main.append(title, detail);
+    const time = document.createElement("time");
+    if (Number.isFinite(result.timestamp)) time.dateTime = new Date(result.timestamp).toISOString();
+    time.textContent = formatTime(result.timestamp, true);
+    item.append(mark, main, time);
+    list.append(item);
+  }
+}
+
+function renderCredentials(siteState, busy) {
+  const panel = $("credentials-panel");
+  const site = siteState.site;
+  if (!site.requiresCredentials) {
+    panel.hidden = true;
+    return;
+  }
+  panel.hidden = false;
+  const configured = Boolean(siteState.credentials?.configured);
+  const showForm = !configured || editingCredSiteId === site.id;
+  const siteName = localizeSiteName(site);
+  $("credentials-title").textContent = t("ui.credentialsTitle", { site: siteName });
+  $("cred-badge").textContent = configured ? t("ui.credSaved") : t("ui.credNotSet");
+  $("cred-badge").dataset.configured = String(configured);
+  $("credentials-saved").hidden = !configured || showForm;
+  $("cred-username-display").textContent = configured
+    ? t("ui.credAccountDisplay", { username: siteState.credentials.username })
+    : "—";
+  $("credentials-form").hidden = !showForm;
+  $("cred-cancel").hidden = !configured;
+  if (showForm && document.activeElement !== $("cred-username") && !$("cred-username").value && siteState.credentials?.username) {
+    $("cred-username").value = siteState.credentials.username;
+  }
+  $("cred-save").disabled = busy;
+  $("cred-edit").disabled = busy;
+  $("cred-clear").disabled = busy;
+}
+
+function render(state) {
+  currentState = state;
+  document.documentElement.lang = setLocale(state.settings?.locale);
+  applyLabels();
+  $("locale-select").value = document.documentElement.lang;
+  $("locale-select").disabled = saving;
+  renderSiteGrid(state);
+  renderSiteOrder(state);
+
+  const selectedId = state.selectedSiteId || DEFAULT_SITE_ID;
+  const siteState = state.sites[selectedId] ?? state.sites[DEFAULT_SITE_ID];
+  const site = siteState.site;
+  const siteName = localizeSiteName(site);
+  const scheduleNote = localizeSiteScheduleNote(site);
+  const info = evaluateSiteStatus(siteState, state.running);
+  const { result, complete, record, credit, verified, warning, included } = info;
+  const anyRunning = requesting || requestingAll || refreshingBalance || Boolean(state.running);
+  const currentRunning = requesting || refreshingBalance || info.isSiteRunning;
+
+  const panel = $("status-panel");
+  panel.dataset.status = currentRunning ? "running" : warning ? "warning" : verified ? "success" : complete ? "warning" : "pending";
+  panel.setAttribute("aria-busy", String(currentRunning));
+  $("status-mark").textContent = currentRunning ? "↻" : warning ? "!" : verified ? "✓" : complete ? "?" : "·";
+  $("status-title").textContent = currentRunning
+    ? (refreshingBalance || state.running?.operation === "probe"
+      ? t("ui.probingTitle", { site: siteName })
+      : t("ui.checkingSiteTitle", { site: siteName }))
+    : warning ? (statusLabel(result.status) !== `status.${result.status}` ? statusLabel(result.status) : statusLabel("failure"))
+    : complete ? credit.title
+    : !included ? t("ui.sitePausedTitle", { site: siteName })
+    : t("ui.waitingCycleTitle");
+
+  $("status-message").textContent = currentRunning
+    ? t("ui.connectingSiteMessage", { site: siteName })
+    : warning || (result?.day === siteState.today && result.messageKey === "res.balanceFull") ? formatResultMessage(result)
+    : complete ? credit.detail
+    : !included ? t("ui.sitePausedMessage")
+      : t("ui.firstUseMessage", { host: site.host, note: scheduleNote });
+
+  const currency = site.currency || "USD";
+  $("site-host").textContent = `${siteName} (${site.host})`;
+  $("account").textContent = siteState.account?.username || t("ui.waitingAccount");
+  const platform = siteState.platformBalance;
+  const link = $("platform-link");
+  link.hidden = !site.balanceOrigins;
+  if (site.balanceOrigins) {
+    const origin = site.balanceOrigins.includes(platform?.origin) ? platform.origin : site.balanceOrigins[0];
+    link.href = `${origin}/dashboard`;
+    link.textContent = `${new URL(origin).hostname} ↗`;
+  }
+  $("balance-label").textContent = t(site.balanceOrigins ? "ui.platformBalance" : "ui.labelLatestBalance");
+  $("balance").textContent = info.detailBalance;
+  $("quota-comparison").dataset.points = String(currency === "POINTS");
+  $("after-label").textContent = t(currency === "POINTS" ? "ui.botPoints" : "ui.labelAfter");
+  $("change-label").textContent = t(currency === "POINTS" ? "ui.labelReward" : "ui.labelChange");
+  $("change-column").textContent = t(currency === "POINTS" ? "ui.labelReward" : "ui.colChange");
+
+  renderQuotaSummary(record, {
+    before: $("quota-before"),
+    after: $("quota-after"),
+    change: $("quota-change"),
+    checked: $("quota-checked"),
+    note: $("balance-note")
+  }, currency);
+  if (site.balanceOrigins && platform?.checkedAt) {
+    $("quota-checked").textContent = t("ui.checkedAt", { time: formatTime(platform.checkedAt, true) });
+  }
+
+  $("site-enabled").disabled = saving || anyRunning;
+  $("site-enabled").checked = siteState.enabled;
+  renderCredentials(siteState, saving || anyRunning);
+  $("check-all").disabled = saving || anyRunning || !SITES.some(site => state.sites[site.id].enabled);
+  $("check-all").textContent = requestingAll || (state.running && !state.running.siteId)
+    ? t("ui.runningAll")
+    : t("ui.checkAll");
+  $("refresh-balance").disabled = anyRunning;
+  $("check-now").disabled = anyRunning;
+  if (currentRunning) $("check-label").textContent = t("ui.checkingEllipsis");
+
+  $("ledger-site-label").textContent = t("ui.ledgerSiteCount", { site: siteName });
+
+  renderHistory(siteState.history);
+  renderQuotaRecords(siteState.quotaRecords, siteState.account?.id, $("quota-records"), $("empty-ledger"), currency);
+  $("empty-ledger").nextElementSibling.hidden = !$("empty-ledger").hidden;
+}
+
+async function refresh() {
+  try { render(await send("GET_STATE")); } catch (error) { feedback(error.message, true); }
+}
+
+$("check-now").addEventListener("click", async () => {
+  if (!currentState) return;
+  const siteId = currentState.selectedSiteId || DEFAULT_SITE_ID;
+  const siteState = currentState.sites[siteId];
+  const record = latestQuotaRecord(siteState, siteState.account?.id, siteState.today);
+  requesting = true;
+  feedback("");
+  render(currentState);
+  try {
+    currentState = await send("CHECK_NOW", {
+      siteId,
+      force: Boolean(record && !["increased", "confirmed"].includes(describeCredit(record).kind))
+    });
+  } catch (error) { feedback(error.message, true); }
+  finally {
+    requesting = false;
+    if (currentState) render(currentState);
+  }
+});
+
+$("check-all").addEventListener("click", async () => {
+  requestingAll = true;
+  feedback("");
+  if (currentState) render(currentState);
+  try {
+    currentState = await send("CHECK_NOW", { all: true });
+  } catch (error) { feedback(error.message, true); }
+  finally {
+    requestingAll = false;
+    if (currentState) render(currentState);
+  }
+});
+
+$("refresh-balance").addEventListener("click", async () => {
+  if (!currentState) return;
+  refreshingBalance = true;
+  feedback("");
+  render(currentState);
+  try {
+    currentState = await send("REFRESH_BALANCE", { siteId: currentState.selectedSiteId || DEFAULT_SITE_ID });
+  } catch (error) { feedback(error.message, true); }
+  finally {
+    refreshingBalance = false;
+    if (currentState) render(currentState);
+  }
+});
+
+async function saveSettings(extraPatch = {}) {
+  if (saving || !currentState) return;
+  saving = true;
+  $("site-enabled").disabled = true;
+  $("check-all").disabled = true;
+  $("locale-select").disabled = true;
+  for (const button of $("site-order-list").querySelectorAll("button")) button.disabled = true;
+  try {
+    currentState = await send("SET_SETTINGS", {
+      settings: extraPatch
+    });
+    setLocale(currentState.settings.locale);
+    feedback(t("ui.saved"));
+  } catch (error) { feedback(error.message, true); }
+  finally {
+    saving = false;
+    if (currentState) render(currentState);
+  }
+}
+
+$("locale-select").addEventListener("change", event => {
+  void saveSettings({ locale: event.target.value });
+});
+
+$("site-enabled").addEventListener("change", () => {
+  const siteId = currentState?.selectedSiteId || DEFAULT_SITE_ID;
+  void saveSettings({ siteEnabled: { [siteId]: $("site-enabled").checked } });
+});
+$("open-console").addEventListener("click", async () => {
+  try {
+    await send("OPEN_CONSOLE", { siteId: currentState?.selectedSiteId || DEFAULT_SITE_ID });
+    window.close();
+  } catch (error) { feedback(error.message, true); }
+});
+
+$("cred-edit").addEventListener("click", () => {
+  if (!currentState) return;
+  const siteId = currentState.selectedSiteId || DEFAULT_SITE_ID;
+  editingCredSiteId = siteId;
+  $("cred-username").value = currentState.sites[siteId]?.credentials?.username || "";
+  $("cred-password").value = "";
+  render(currentState);
+  $("cred-password").focus();
+});
+
+$("cred-cancel").addEventListener("click", () => {
+  editingCredSiteId = null;
+  $("cred-password").value = "";
+  if (currentState) render(currentState);
+});
+
+$("cred-clear").addEventListener("click", async () => {
+  if (!currentState) return;
+  const siteId = currentState.selectedSiteId || DEFAULT_SITE_ID;
+  saving = true;
+  render(currentState);
+  try {
+    currentState = await send("CLEAR_CREDENTIALS", { siteId });
+    editingCredSiteId = null;
+    $("cred-username").value = "";
+    $("cred-password").value = "";
+    feedback(t("ui.credCleared"));
+  } catch (error) { feedback(error.message, true); }
+  finally {
+    saving = false;
+    if (currentState) render(currentState);
+  }
+});
+
+$("credentials-form").addEventListener("submit", async event => {
+  event.preventDefault();
+  if (!currentState) return;
+  const siteId = currentState.selectedSiteId || DEFAULT_SITE_ID;
+  const username = $("cred-username").value.trim();
+  const password = $("cred-password").value;
+  if (!username || !password) {
+    feedback(t("ui.credMissingInput"), true);
+    return;
+  }
+  saving = true;
+  feedback("");
+  render(currentState);
+  try {
+    currentState = await send("SAVE_CREDENTIALS", { siteId, credentials: { username, password } });
+    editingCredSiteId = null;
+    $("cred-password").value = "";
+    feedback(t("ui.credSavedHint"));
+  } catch (error) { feedback(error.message, true); }
+  finally {
+    saving = false;
+    if (currentState) render(currentState);
+  }
+});
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === "local" && changes[STORAGE_KEY]) void refresh();
+});
+
+applyLabels();
+void refresh();
