@@ -4,7 +4,7 @@ import vm from "node:vm";
 import { readKeyRuoBalance } from "../lib/keyruo-balance.js";
 import { getSite } from "../lib/sites.js";
 
-async function run(responses, token = "ACCESS_TOKEN") {
+async function run(responses, token = "ACCESS_TOKEN", options = {}) {
   const calls = [];
   const context = {
     location: { origin: "https://www.keyruo.com", pathname: "/" },
@@ -23,7 +23,7 @@ async function run(responses, token = "ACCESS_TOKEN") {
     }
   };
   const site = { ...getSite("keyruo"), origin: "https://www.keyruo.com" };
-  const result = await vm.runInNewContext(`(${readKeyRuoBalance.toString()})(${JSON.stringify({ site })})`, context);
+  const result = await vm.runInNewContext(`(${readKeyRuoBalance.toString()})(${JSON.stringify({ site, ...options })})`, context);
   return { result: JSON.parse(JSON.stringify(result)), calls };
 }
 
@@ -35,6 +35,23 @@ test("KEY RUO 余额通过认证只读用户接口读取，并校验用户与余
   assert.equal(calls[0].init.method, "GET");
   assert.equal(calls[0].init.headers.Authorization, "Bearer ACCESS_TOKEN");
   assert.equal(calls[0].init.headers["X-User-UI-Request"], "1");
+});
+
+test("KEY RUO 今日官网扣费独立于积分，统计不可用不影响余额，身份探测不查询用量", async () => {
+  for (const cost of [0, "1.25", null]) {
+    const { result, calls } = await run([
+      { body: { code: 0, data: { id: 42, balance: 5 } } },
+      { body: { code: 0, data: { total_actual_cost: cost, total_cost: 999 } } }
+    ], "ACCESS_TOKEN", { includeUsage: true });
+    assert.equal(result.quota, 2500000);
+    assert.equal(result.dailyUsage.quota, cost === 0 ? 0 : cost === "1.25" ? 625000 : null);
+    assert.equal(calls.length, 2);
+    assert.ok(calls.every(call => call.init.method === "GET"));
+    assert.equal(JSON.stringify(result).includes("ACCESS_TOKEN"), false);
+  }
+  const detected = await run([{ body: { code: 0, data: { id: 42 } } }], "ACCESS_TOKEN", { identityOnly: true, includeUsage: true });
+  assert.equal(detected.calls.length, 1);
+  assert.equal(detected.result.dailyUsage, undefined);
 });
 
 test("KEY RUO 访问令牌过期或缺失时提示登录，余额查询不写入网站", async () => {

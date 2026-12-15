@@ -38,6 +38,38 @@ const checkinStatus = ({ checkedInToday = false, records = [], enabled = true } 
   }
 });
 
+test("今日消耗使用北京时间当天统计，保留零值，不把累计或标准计费当实际扣费", async () => {
+  for (const cost of [0, "1.25", null, -1]) {
+    const site = getSite("chatflows");
+    const { result, requests } = await simulate([
+      { body: { code: 0, data: { id: 42, balance: 10, used_quota: 999999 } } },
+      { body: { code: 0, data: { total_actual_cost: cost, total_cost: 999 } } }
+    ], { site, operation: "probe", includeUsage: true }, {
+      location: { origin: site.origin },
+      localStorage: { getItem: key => key === "auth_token" ? "PRIVATE_TOKEN" : null }
+    });
+    assert.equal(result.status, "ready");
+    assert.equal(result.dailyUsage.day, "2026-12-02");
+    assert.equal(result.dailyUsage.quota, cost === 0 ? 0 : cost === "1.25" ? 625000 : null);
+    assert.match(requests[1].url, /start_date=2026-12-02&end_date=2026-12-02&timezone=Asia%2FShanghai/);
+    assert.ok(requests.every(request => request.init.method === "GET"));
+    assert.equal(JSON.stringify(result).includes("PRIVATE_TOKEN"), false);
+  }
+});
+
+test("New API 今日消耗只汇总 type=2 当天日志，统计失败不影响余额", async () => {
+  for (const stats of [{ success: true, data: { quota: 125000 } }, { success: true, data: { quota: 0 } }, { success: false }]) {
+    const { result, requests } = await simulate([
+      { body: authBundle() }, { body: self() }, { body: stats }
+    ], { operation: "probe", includeUsage: true });
+    assert.equal(result.status, "ready");
+    assert.equal(result.balanceQuota, 500000);
+    assert.equal(result.dailyUsage.quota, stats.success ? stats.data.quota : null);
+    assert.match(requests[2].url, /\/api\/log\/self\/stat\?type=2&start_timestamp=1796140800&end_timestamp=1796184000/);
+    assert.ok(requests.every(request => !request.url.includes("checkin")));
+  }
+});
+
 async function simulate(responses, options = {}, overrides = {}) {
   const requests = [];
   const context = {
@@ -514,6 +546,25 @@ test("自动提取返回刷新后的 Access Token，刷新令牌不离开网页"
   assert.equal(result.detectedCredential.token, "FRESH_FIXTURE");
   assert.doesNotMatch(JSON.stringify(result), /REFRESH_FIXTURE|EXPIRED_FIXTURE/);
   assert.deepEqual(requests.map(request => request.init.method), ["GET", "POST", "GET"]);
+});
+
+test("星驰普通余额刷新也提取续期令牌，只有显式内部提取时才返回且不带刷新令牌", async () => {
+  for (const extractCredential of [true, false]) {
+    const site = getSite("xingchi");
+    const store = new Map([["auth_token", "EXPIRED_FIXTURE"], ["refresh_token", "REFRESH_FIXTURE"]]);
+    const { result, requests } = await simulate([
+      { status: 401, body: { code: 401 } },
+      { body: { code: 0, data: { access_token: "FRESH_FIXTURE" } } },
+      { body: { code: 0, data: { id: 107, balance: 3 } } }
+    ], { site, operation: "probe", extractCredential }, {
+      location: { origin: site.origin },
+      localStorage: { getItem: key => store.get(key) ?? null, setItem: (key, value) => store.set(key, value) }
+    });
+    assert.equal(result.status, "ready");
+    assert.equal(result.detectedCredential?.token, extractCredential ? "FRESH_FIXTURE" : undefined);
+    assert.doesNotMatch(JSON.stringify(result), /REFRESH_FIXTURE|EXPIRED_FIXTURE/);
+    assert.deepEqual(requests.map(request => request.init.method), ["GET", "POST", "GET"]);
+  }
 });
 
 test("ChatflowsAI 签到状态缺失、周期过期、重置时间或用户不符时停止提交", async () => {

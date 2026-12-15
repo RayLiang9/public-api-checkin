@@ -15,7 +15,8 @@
           <h1 data-i18n="ui.headerTitle">多站签到</h1>
         </div>
         <div class="header-actions">
-          <label class="language-picker">
+          <label class="language-picker" data-i18n-title="ui.languageLabel">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c5 5 5 13 0 18-5-5-5-13 0-18Z"/></svg>
             <span class="visually-hidden" data-i18n="ui.languageLabel">语言</span>
             <select id="locale-select" data-i18n-aria-label="ui.languageLabel" aria-label="语言">
               <option value="zh-CN">简体中文</option>
@@ -23,7 +24,15 @@
               <option value="en">English</option>
             </select>
           </label>
-          <button id="check-all" class="check-all-btn" type="button" disabled data-i18n="ui.checkAll">全部签到</button>
+          <button id="refresh-all" class="header-icon" type="button" disabled data-i18n-title="ui.refreshBalance" data-i18n-aria-label="ui.refreshBalance">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 7v5h-5M4 17v-5h5"/><path d="M6.1 7a7 7 0 0 1 11.5-1L20 9M4 15l2.4 3A7 7 0 0 0 17.9 17"/></svg>
+          </button>
+          <button id="check-all" class="header-icon check-all-btn" type="button" disabled data-i18n-title="ui.checkAll" data-i18n-aria-label="ui.checkAll">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="5" width="16" height="16" rx="3"/><path d="M8 3v4m8-4v4M4 10h16m-12 5 3 3 5-5"/></svg>
+          </button>
+          <button id="site-manager-toggle" class="header-icon" type="button" aria-expanded="false" aria-controls="site-manager-panel" data-i18n-title="ui.siteManagerTitle" data-i18n-aria-label="ui.siteManagerTitle">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h4m4 0h10M3 12h10m4 0h4M3 18h4m4 0h10"/><circle cx="9" cy="6" r="2"/><circle cx="15" cy="12" r="2"/><circle cx="9" cy="18" r="2"/></svg>
+          </button>
         </div>
       </div>
       <p id="summary-subtitle" class="header-subtitle" data-i18n="ui.headerSubtitleDefault">选择站点后点击全部签到</p>
@@ -31,34 +40,33 @@
 
     <main>
       <section class="sites-overview" data-i18n-aria-label="ui.sitesOverviewAria" aria-label="签到站点列表">
+        <section class="site-manager-panel" id="site-manager-panel" hidden aria-labelledby="site-manager-title">
+          <h2 id="site-manager-title" data-i18n="ui.siteManagerTitle">站点管理</h2>
+          <p class="site-manager-hint" data-i18n="ui.siteManagerHint">启用站点以显示卡片并参与批量操作；拖动或使用箭头排序。</p>
+          <ol id="site-manager-list" class="site-manager-list"></ol>
+        </section>
         <div id="site-grid" class="site-grid" role="tablist" data-i18n-aria-label="ui.siteGridAria" aria-label="选择查看的站点"></div>
-        <div class="other-sites" id="other-sites" hidden>
-          <label for="other-site" id="other-site-label">其他站点</label>
-          <select id="other-site"></select>
+        <div id="empty-sites" class="empty-sites" hidden>
+          <p data-i18n="ui.emptySites">暂无启用的站点</p>
+          <button id="open-site-manager" class="button secondary" type="button" data-i18n="ui.siteManagerTitle">站点管理</button>
         </div>
-        <details class="site-order-section" id="site-order-section">
-          <summary data-i18n="ui.siteOrderTitle">自定义站点顺序</summary>
-          <ol id="site-order-list" class="site-order-list"></ol>
-        </details>
       </section>
 
+      <p id="feedback" class="feedback" role="status" aria-live="polite" hidden></p>
+      <div id="site-details" hidden>
       <section class="status-panel" id="status-panel" aria-labelledby="status-title" aria-busy="true" data-status="loading">
         <div class="status-top">
           <div class="status-heading">
             <span class="status-mark" id="status-mark" aria-hidden="true">·</span>
             <h2 id="status-title" data-i18n="ui.loadingTitle">正在读取状态</h2>
           </div>
-          <label class="site-toggle" data-i18n-title="ui.siteBatchTitle" title="将本站加入「全部签到」">
-            <span data-i18n="ui.siteBatchLabel">加入全部</span>
-            <input id="site-enabled" type="checkbox" role="switch" data-i18n-aria-label="ui.siteBatchTitle" aria-label="将本站加入「全部签到」" disabled>
-            <span class="mini-track" aria-hidden="true"></span>
-          </label>
         </div>
         <p id="status-message" role="status" aria-live="polite" data-i18n="ui.loadingMessage">连接当前浏览器的签到记录。</p>
         <dl class="account-data">
           <div><dt data-i18n="ui.labelSite">当前站点</dt><dd id="site-host">—</dd></div>
           <div><dt data-i18n="ui.labelAccount">当前账号</dt><dd id="account">—</dd></div>
           <div><dt><span id="balance-label" data-i18n="ui.labelLatestBalance">最近余额</span> <a id="platform-link" target="_blank" rel="noopener noreferrer" hidden></a></dt><dd id="balance">—</dd></div>
+          <div><dt data-i18n="ui.todayUsage">今日用量</dt><dd id="today-usage">—</dd></div>
         </dl>
         <dl id="quota-comparison" class="quota-comparison" data-i18n-aria-label="ui.quotaComparisonAria" aria-label="本轮签到额度变化">
           <div><dt data-i18n="ui.labelBefore">签到前</dt><dd id="quota-before">—</dd></div>
@@ -130,13 +138,12 @@
         </div>
       </section>
 
-      <p id="feedback" class="feedback" role="status" aria-live="polite" hidden></p>
-
       <details class="history-section">
         <summary data-i18n="ui.historyTitle">最近执行记录</summary>
         <p class="empty-state" id="empty-history" data-i18n="ui.emptyHistory">首次签到后，结果会显示在这里。</p>
         <ol id="history" class="history-list"></ol>
       </details>
+      </div>
     </main>
 
     <footer>

@@ -1,4 +1,4 @@
-import { SITES, DEFAULT_SITE_ID, STORAGE_KEY, normalizeSettings, formatTime, formatQuota, formatQuotaChange } from "../lib/core.js";
+import { SITES, DEFAULT_SITE_ID, STORAGE_KEY, normalizeSettings, formatTime, formatQuota, formatQuotaChange, dayKey } from "../lib/core.js";
 import { latestQuotaRecord } from "../lib/quota-ledger.js";
 import {
   t, setLocale, localizeSiteName, localizeSiteScheduleNote, formatResultMessage
@@ -12,6 +12,7 @@ let requesting = false;
 let requestingAll = false;
 let saving = false;
 let refreshingBalance = false;
+let refreshingAll = false;
 let editingCredSiteId = null;
 
 function statusLabel(status) {
@@ -83,8 +84,14 @@ function evaluateSiteStatus(siteState, globalRunning) {
     ? platform?.status === "ready" ? formatQuota(platform.quota)
       : t(platform?.status === "login_required" ? "ui.platformLogin" : platform ? "ui.platformUnavailable" : "ui.refreshBalance")
     : formatQuota(balance, currency);
+  const usage = siteState.site.balanceOrigins ? platform?.dailyUsage : siteState.dailyUsage;
+  const currentUsage = usage?.day === dayKey() && (siteState.site.balanceOrigins
+    ? platform.status === "ready" : usage.accountId === siteState.account?.id);
+  const usageText = formatQuota(currentUsage ? usage.quota : null, siteState.site.balanceOrigins ? "USD" : currency);
+  const usageTitle = t("ui.todayUsageHint") + (currentUsage && usage.checkedAt
+    ? ` · ${t("ui.checkedAt", { time: formatTime(usage.checkedAt, true) })}` : "");
 
-  return { result, complete, record, credit, verified, isSiteRunning, warning, included, mark, tone, shortLabel, balanceText, detailBalance };
+  return { result, complete, record, credit, verified, isSiteRunning, warning, included, mark, tone, shortLabel, balanceText, detailBalance, usageText, usageTitle };
 }
 
 async function selectSite(siteId) {
@@ -98,23 +105,30 @@ async function selectSite(siteId) {
   }
 }
 
-$("other-site").addEventListener("change", event => selectSite(event.target.value));
+function showSiteManager(open) {
+  $("site-manager-panel").hidden = !open;
+  $("site-manager-toggle").setAttribute("aria-expanded", String(open));
+  $("empty-sites").hidden = open || SITES.some(site => currentState?.sites[site.id].enabled);
+}
+$("site-manager-toggle").addEventListener("click", () => showSiteManager($("site-manager-panel").hidden));
+$("open-site-manager").addEventListener("click", () => {
+  showSiteManager(true);
+  $("site-manager-list").querySelector("input:not(:disabled)")?.focus();
+});
+$("site-manager-panel").addEventListener("keydown", event => {
+  if (event.key !== "Escape") return;
+  showSiteManager(false);
+  $("site-manager-toggle").focus();
+});
 
 function renderSiteGrid(state) {
   const grid = $("site-grid");
   grid.replaceChildren();
   const selectedId = state.selectedSiteId || DEFAULT_SITE_ID;
   const orderedSites = normalizeSettings(state.settings).siteOrder.map(id => state.sites[id].site);
-  const other = orderedSites.filter(site => !state.sites[site.id].enabled);
-  const enabledCount = SITES.length - other.length;
-  const select = $("other-site");
-  $("other-sites").hidden = !other.length;
-  $("other-site-label").textContent = enabledCount
-    ? t("ui.otherSites", { count: other.length }) : t("ui.chooseSite");
-  const placeholder = new Option(t("ui.chooseOther"), "");
-  placeholder.disabled = true;
-  select.replaceChildren(placeholder, ...other.map(site => new Option(localizeSiteName(site), site.id)));
-  select.value = state.sites[selectedId].enabled ? "" : selectedId;
+  const enabledCount = orderedSites.filter(site => state.sites[site.id].enabled).length;
+  $("empty-sites").hidden = enabledCount > 0 || !$("site-manager-panel").hidden;
+  $("site-details").hidden = !enabledCount;
   let doneCount = 0;
 
   for (const site of orderedSites) {
@@ -130,6 +144,8 @@ function renderSiteGrid(state) {
     button.dataset.siteId = site.id;
     button.dataset.selected = String(site.id === selectedId);
     button.setAttribute("aria-selected", String(site.id === selectedId));
+    button.setAttribute("aria-label", `${localizeSiteName(site)} · ${info.shortLabel} · ${t("ui.cardBalance")} ${info.balanceText} · ${t("ui.todayUsage")} ${info.usageText}`);
+    button.title = info.shortLabel;
 
     const head = document.createElement("div");
     head.className = "site-card-head";
@@ -167,13 +183,20 @@ function renderSiteGrid(state) {
     const balance = document.createElement("span");
     balance.className = "site-card-balance";
     balance.textContent = info.balanceText;
-    const stateSpan = document.createElement("span");
-    stateSpan.className = "site-card-state";
-    stateSpan.dataset.tone = info.tone;
-    stateSpan.textContent = info.shortLabel;
-    meta.append(balance, stateSpan);
+    const balanceLabel = document.createElement("span");
+    balanceLabel.textContent = t("ui.cardBalance");
+    meta.append(balanceLabel, balance);
+    const usage = document.createElement("div");
+    usage.className = "site-card-meta";
+    usage.title = info.usageTitle;
+    const usageLabel = document.createElement("span");
+    usageLabel.textContent = t("ui.todayUsage");
+    const usageValue = document.createElement("span");
+    usageValue.className = "site-card-usage";
+    usageValue.textContent = info.usageText;
+    usage.append(usageLabel, usageValue);
 
-    button.append(head, meta);
+    button.append(head, meta, usage);
     button.addEventListener("click", () => selectSite(site.id));
     grid.append(button);
   }
@@ -183,20 +206,22 @@ function renderSiteGrid(state) {
     : t("ui.summaryPaused");
 }
 
-function renderSiteOrder(state) {
-  const list = $("site-order-list");
-  const focusedButton = list.contains(document.activeElement) ? {
+function renderSiteManager(state) {
+  const list = $("site-manager-list");
+  const focusedControl = list.contains(document.activeElement) ? {
     siteId: document.activeElement.dataset.siteId,
-    direction: document.activeElement.dataset.direction
+    action: document.activeElement.dataset.action
   } : null;
   const order = normalizeSettings(state.settings).siteOrder;
+  const busy = saving || requesting || requestingAll || refreshingBalance || refreshingAll || Boolean(state.running);
   list.replaceChildren();
   order.forEach((siteId, index) => {
     const item = document.createElement("li");
-    item.draggable = !saving && !state.running;
+    item.draggable = !busy;
     item.dataset.siteId = siteId;
-    item.title = t("ui.dragSite", { site: localizeSiteName(siteId) });
+    item.dataset.enabled = String(state.sites[siteId].enabled);
     item.addEventListener("dragstart", event => {
+      if (busy || saving) { event.preventDefault(); return; }
       event.dataTransfer.effectAllowed = "move";
       event.dataTransfer.setData("text/plain", siteId);
       item.dataset.dragging = "true";
@@ -211,24 +236,30 @@ function renderSiteOrder(state) {
       const draggedId = event.dataTransfer.getData("text/plain");
       const from = order.indexOf(draggedId);
       const to = order.indexOf(siteId);
-      if (from < 0 || to < 0 || from === to) return;
+      if (busy || saving || from < 0 || to < 0 || from === to) return;
       const siteOrder = [...order];
       siteOrder.splice(to, 0, siteOrder.splice(from, 1)[0]);
       void saveSettings({ siteOrder });
     });
     const name = document.createElement("span");
-    name.className = "site-order-name";
+    name.className = "site-manager-name";
     name.textContent = localizeSiteName(siteId);
-    item.append(name);
+    const grip = document.createElement("span");
+    grip.className = "site-drag-handle";
+    grip.textContent = "⠿";
+    grip.title = t("ui.dragSite", { site: localizeSiteName(siteId) });
+    grip.setAttribute("aria-hidden", "true");
+    item.append(grip, name);
     for (const direction of [-1, 1]) {
       const button = document.createElement("button");
       button.type = "button";
       button.textContent = direction < 0 ? "↑" : "↓";
       button.dataset.siteId = siteId;
       button.dataset.direction = String(direction);
+      button.dataset.action = String(direction);
       button.setAttribute("aria-label", t(direction < 0 ? "ui.moveSiteUp" : "ui.moveSiteDown", { site: localizeSiteName(siteId) }));
       button.title = button.getAttribute("aria-label");
-      button.disabled = saving || Boolean(state.running) || index + direction < 0 || index + direction >= order.length;
+      button.disabled = busy || index + direction < 0 || index + direction >= order.length;
       button.addEventListener("click", () => {
         const siteOrder = [...order];
         [siteOrder[index], siteOrder[index + direction]] = [siteOrder[index + direction], siteOrder[index]];
@@ -236,12 +267,29 @@ function renderSiteOrder(state) {
       });
       item.append(button);
     }
+    const toggle = document.createElement("label");
+    toggle.className = "site-toggle";
+    const input = document.createElement("input");
+    input.type = "checkbox";
+    input.role = "switch";
+    input.dataset.siteId = siteId;
+    input.dataset.action = "enabled";
+    input.checked = state.sites[siteId].enabled;
+    input.disabled = busy;
+    input.setAttribute("aria-label", t("ui.enableSite", { site: localizeSiteName(siteId) }));
+    toggle.title = input.getAttribute("aria-label");
+    input.addEventListener("change", () => void saveSettings({ siteEnabled: { [siteId]: input.checked } }));
+    const track = document.createElement("span");
+    track.className = "mini-track";
+    track.setAttribute("aria-hidden", "true");
+    toggle.append(input, track);
+    item.append(toggle);
     list.append(item);
   });
-  if (focusedButton) {
-    const buttons = [...list.querySelectorAll("button")];
-    const target = buttons.find(button => button.dataset.siteId === focusedButton.siteId && button.dataset.direction === focusedButton.direction);
-    (target?.disabled ? buttons.find(button => button.dataset.siteId === focusedButton.siteId && !button.disabled) : target)?.focus();
+  if (focusedControl) {
+    const controls = [...list.querySelectorAll("button, input")];
+    const target = controls.find(control => control.dataset.siteId === focusedControl.siteId && control.dataset.action === focusedControl.action);
+    (target?.disabled ? controls.find(control => control.dataset.siteId === focusedControl.siteId && !control.disabled) : target)?.focus();
   }
 }
 
@@ -315,10 +363,15 @@ function renderTokenPanel(siteState, busy) {
     $("access-token").value = "";
     $("token-error").hidden = true;
   }
-  if (changed || panel.dataset.tokenUserId !== String(tokenUserId ?? "")) {
+  const tokenRevision = String(siteState.tokenUpdatedAt ?? "");
+  const tokenChanged = panel.dataset.tokenRevision !== tokenRevision;
+  if (changed || tokenChanged || panel.dataset.tokenUserId !== String(tokenUserId ?? "")) {
     panel.dataset.tokenUserId = String(tokenUserId ?? "");
+    panel.dataset.tokenRevision = tokenRevision;
+    const previousValue = $("access-token").value;
     if (tokenUserId) void send("GET_ACCESS_TOKEN", { siteId: site.id }).then(saved => {
-      if (currentState?.selectedSiteId === site.id && panel.dataset.site === site.id && !$("access-token").value) {
+      if (currentState?.selectedSiteId === site.id && panel.dataset.site === site.id && panel.dataset.tokenRevision === tokenRevision
+          && (!$("access-token").value || tokenChanged && $("access-token").value === previousValue && document.activeElement !== $("access-token"))) {
         $("access-token").value = saved.token;
       }
     }).catch(() => {});
@@ -364,13 +417,17 @@ function renderTokenPanel(siteState, busy) {
 }
 
 function render(state) {
+  if (!state.sites[state.selectedSiteId]?.enabled) {
+    const firstEnabled = normalizeSettings(state.settings).siteOrder.find(siteId => state.sites[siteId].enabled);
+    if (firstEnabled) state = { ...state, selectedSiteId: firstEnabled };
+  }
   currentState = state;
   document.documentElement.lang = setLocale(state.settings?.locale);
   applyLabels();
   $("locale-select").value = document.documentElement.lang;
   $("locale-select").disabled = saving;
   renderSiteGrid(state);
-  renderSiteOrder(state);
+  renderSiteManager(state);
 
   const selectedId = state.selectedSiteId || DEFAULT_SITE_ID;
   const siteState = state.sites[selectedId] ?? state.sites[DEFAULT_SITE_ID];
@@ -379,7 +436,7 @@ function render(state) {
   const scheduleNote = localizeSiteScheduleNote(site);
   const info = evaluateSiteStatus(siteState, state.running);
   const { result, complete, record, credit, verified, warning, included } = info;
-  const anyRunning = requesting || requestingAll || refreshingBalance || Boolean(state.running);
+  const anyRunning = requesting || requestingAll || refreshingBalance || refreshingAll || Boolean(state.running);
   const currentRunning = requesting || refreshingBalance || info.isSiteRunning;
 
   const panel = $("status-panel");
@@ -417,6 +474,8 @@ function render(state) {
   }
   $("balance-label").textContent = t(site.balanceOrigins ? "ui.platformBalance" : "ui.labelLatestBalance");
   $("balance").textContent = info.detailBalance;
+  $("today-usage").textContent = info.usageText;
+  $("today-usage").title = info.usageTitle;
   $("quota-comparison").dataset.points = String(currency === "POINTS");
   $("after-label").textContent = t(currency === "POINTS" ? "ui.botPoints" : "ui.labelAfter");
   $("change-label").textContent = t(currency === "POINTS" ? "ui.labelReward" : "ui.labelChange");
@@ -433,16 +492,23 @@ function render(state) {
     $("quota-checked").textContent = t("ui.checkedAt", { time: formatTime(platform.checkedAt, true) });
   }
 
-  $("site-enabled").disabled = saving || anyRunning;
-  $("site-enabled").checked = siteState.enabled;
-  renderCredentials(siteState, saving || anyRunning);
-  renderTokenPanel(siteState, saving || anyRunning);
+  renderCredentials(siteState, saving || anyRunning || !siteState.enabled);
+  renderTokenPanel(siteState, saving || anyRunning || !siteState.enabled);
   $("check-all").disabled = saving || anyRunning || !SITES.some(site => state.sites[site.id].enabled);
-  $("check-all").textContent = requestingAll || (state.running && !state.running.siteId)
+  const checkAllLabel = requestingAll || (state.running && !state.running.siteId && state.running.operation !== "probe")
     ? t("ui.runningAll")
     : t("ui.checkAll");
-  $("refresh-balance").disabled = saving || anyRunning;
-  $("check-now").disabled = saving || anyRunning;
+  $("check-all").title = checkAllLabel;
+  $("check-all").setAttribute("aria-label", checkAllLabel);
+  $("refresh-all").disabled = $("check-all").disabled;
+  const refreshAllBusy = refreshingAll || state.running?.operation === "probe";
+  const refreshAllLabel = refreshAllBusy ? t("ui.refreshingAll") : t("ui.refreshBalance");
+  $("refresh-all").title = refreshAllLabel;
+  $("refresh-all").setAttribute("aria-label", refreshAllLabel);
+  $("refresh-all").setAttribute("aria-busy", String(Boolean(refreshAllBusy)));
+  $("refresh-balance").disabled = saving || anyRunning || !siteState.enabled;
+  $("check-now").disabled = saving || anyRunning || !siteState.enabled;
+  $("open-console").disabled = !siteState.enabled;
   if (currentRunning) $("check-label").textContent = t("ui.checkingEllipsis");
 
   $("ledger-site-label").textContent = t("ui.ledgerSiteCount", { site: siteName });
@@ -503,17 +569,36 @@ $("refresh-balance").addEventListener("click", async () => {
   }
 });
 
+$("refresh-all").addEventListener("click", async () => {
+  if (!currentState) return;
+  refreshingAll = true;
+  feedback("");
+  render(currentState);
+  try {
+    currentState = await send("REFRESH_BALANCE", { all: true });
+  } catch (error) { feedback(error.message, true); }
+  finally {
+    refreshingAll = false;
+    if (currentState) render(currentState);
+  }
+});
+
 async function saveSettings(extraPatch = {}) {
   if (saving || !currentState) return;
   saving = true;
-  $("site-enabled").disabled = true;
   $("check-all").disabled = true;
+  $("refresh-all").disabled = true;
   $("locale-select").disabled = true;
-  for (const button of $("site-order-list").querySelectorAll("button")) button.disabled = true;
+  for (const control of $("site-manager-list").querySelectorAll("button, input")) control.disabled = true;
+  for (const item of $("site-manager-list").children) item.draggable = false;
   try {
     currentState = await send("SET_SETTINGS", {
       settings: extraPatch
     });
+    if (!currentState.sites[currentState.selectedSiteId]?.enabled) {
+      const firstEnabled = normalizeSettings(currentState.settings).siteOrder.find(siteId => currentState.sites[siteId].enabled);
+      if (firstEnabled) currentState = await send("SELECT_SITE", { siteId: firstEnabled });
+    }
     setLocale(currentState.settings.locale);
     feedback(t("ui.saved"));
   } catch (error) { feedback(error.message, true); }
@@ -527,10 +612,6 @@ $("locale-select").addEventListener("change", event => {
   void saveSettings({ locale: event.target.value });
 });
 
-$("site-enabled").addEventListener("change", () => {
-  const siteId = currentState?.selectedSiteId || DEFAULT_SITE_ID;
-  void saveSettings({ siteEnabled: { [siteId]: $("site-enabled").checked } });
-});
 $("open-console").addEventListener("click", async () => {
   try {
     await send("OPEN_CONSOLE", { siteId: currentState?.selectedSiteId || DEFAULT_SITE_ID });

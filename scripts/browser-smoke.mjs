@@ -58,6 +58,12 @@ try {
       assert.equal(route.request().headers()["authorization"], mode === "expired" ? "Bearer MANUAL_MOCK" : "Bearer MOCK_BEARER_ACCESS_TOKEN");
       return route.fulfill(json({ success: true, data: { ...user, quota, used_quota: 0 } }));
     }
+    if (path === "/api/log/self/stat") {
+      assert.equal(route.request().method(), "GET");
+      assert.equal(url.searchParams.get("type"), "2");
+      assert.equal(url.searchParams.get("start_timestamp"), String(Date.parse(`${dayKey()}T00:00:00+08:00`) / 1000));
+      return route.fulfill(json({ success: true, data: { quota: 625000 } }));
+    }
     if (path === "/api/user/checkin" && route.request().method() === "GET") {
       assert.equal(route.request().headers()["authorization"], "Bearer MOCK_BEARER_ACCESS_TOKEN");
       return route.fulfill(json({
@@ -121,67 +127,100 @@ try {
     Object.assign(value.sites.anyrouter, { completed: {} }, patch);
     await worker.evaluate(data => chrome.storage.local.set(data), { [STORAGE_KEY]: syncTopLevelAliases(value) });
   };
+  const setSiteEnabled = async (siteId, enabled) => {
+    const wasOpen = await popup.locator("#site-manager-panel").isVisible();
+    if (!wasOpen) await popup.locator("#site-manager-toggle").click();
+    const input = popup.locator(`#site-manager-list input[data-site-id="${siteId}"]`);
+    await input.setChecked(enabled);
+    await waitUntil(async () => (await state()).settings.siteEnabled[siteId] === enabled
+      && await input.isEnabled() && await input.isChecked() === enabled);
+    if (!wasOpen) await popup.locator("#site-manager-toggle").click();
+  };
+  let temporarySiteId = null;
+  const chooseSite = async siteId => {
+    const wasEnabled = (await state()).settings.siteEnabled[siteId];
+    await setSiteEnabled(siteId, true);
+    await popup.locator(`.site-card[data-site-id="${siteId}"]`).click();
+    await waitUntil(async () => (await popup.locator("#site-host").textContent()).includes(SITES.find(site => site.id === siteId).host));
+    if (temporarySiteId && temporarySiteId !== siteId) await setSiteEnabled(temporarySiteId, false);
+    temporarySiteId = wasEnabled ? null : siteId;
+  };
   await popup.goto(`chrome-extension://${extensionId}/popup/popup.html`);
   await waitUntil(async () => (await state())?.settings);
   await waitUntil(async () => !(await state())?.running);
-  await waitUntil(() => popup.locator("#site-enabled").isEnabled());
-  assert.equal(await popup.locator("#site-enabled").isChecked(), false);
+  await waitUntil(() => popup.locator("#empty-sites").isVisible());
+  assert.equal(await popup.locator("#site-details").isVisible(), false);
+  assert.equal(await popup.locator("#site-manager-panel").isVisible(), false);
   assert.equal(await popup.locator("#check-all").isDisabled(), true);
+  assert.equal(await popup.locator("#refresh-all").isDisabled(), true);
   assert.equal(await popup.locator(".site-card").count(), 0);
-  assert.equal(await popup.locator("#other-site").inputValue(), "anyrouter");
+  assert.equal(await popup.locator("#other-site, #other-sites, #site-enabled, #add-sites-toggle, #site-order-toggle").count(), 0);
   assert.equal(await popup.locator("#enabled, #time, #next-run").count(), 0);
   assert.equal(signInRequests, 0);
   assert.equal(await popup.locator("#locale-select").inputValue(), "zh-CN");
   assert.equal(await popup.locator("html").getAttribute("lang"), "zh-CN");
   assert.equal((await popup.locator("#check-label").textContent()).trim(), "签到或核对");
-  for (const { id: siteId, host } of SITES) {
-    await popup.locator("#other-site").selectOption(siteId);
-    await waitUntil(async () => (await popup.locator("#site-host").textContent()).includes(host));
-    assert.equal((await popup.locator("#check-label").textContent()).trim(), "签到或核对", `${siteId} button label`);
-  }
-  await popup.locator("#other-site").selectOption("anyrouter");
-  await waitUntil(async () => (await popup.locator("#status-title").textContent()) === "AnyRouter 未加入全部签到");
   await popup.screenshot({ path: resolve(artifacts, "popup-empty.png"), fullPage: true });
 
   for (const [locale, text, single] of [["zh-TW", "全部簽到", "簽到或核對"], ["en", "Check all", "Check in or verify"], ["zh-CN", "全部签到", "签到或核对"]]) {
     await popup.locator("#locale-select").selectOption(locale);
     await waitUntil(async () => await popup.locator("html").getAttribute("lang") === locale);
-    assert.equal(await popup.locator("#check-all").textContent(), text);
+    assert.equal(await popup.locator("#check-all").getAttribute("aria-label"), text);
     await popup.reload();
     await waitUntil(async () => await popup.locator("#locale-select").inputValue() === locale);
-    assert.equal(await popup.locator("#check-all").textContent(), text);
+    assert.equal(await popup.locator("#check-all").getAttribute("aria-label"), text);
     assert.equal(await popup.locator("#check-label").textContent(), single);
   }
-  await popup.locator("#site-order-section summary").click();
-  const down = popup.locator('#site-order-list button[data-site-id="anyrouter"][data-direction="1"]');
+  await popup.locator("#open-site-manager").click();
+  assert.equal(await popup.locator("#site-manager-toggle").getAttribute("aria-expanded"), "true");
+  assert.equal(await popup.locator("#site-manager-list input").count(), SITES.length);
+  assert.equal(await popup.locator("#site-manager-list input:checked").count(), 0);
+  const down = popup.locator('#site-manager-list button[data-site-id="anyrouter"][data-direction="1"]');
   await down.click();
   await waitUntil(async () => (await state()).settings.siteOrder[0] === "omniai");
   await waitUntil(() => popup.locator("#locale-select").isEnabled());
-  assert.equal(await popup.locator("#other-site option").nth(1).getAttribute("value"), "omniai");
+  assert.equal(await popup.locator("#site-manager-list li").first().getAttribute("data-site-id"), "omniai");
   await popup.reload();
-  await waitUntil(async () => await popup.locator("#other-site option").nth(1).getAttribute("value") === "omniai");
+  await waitUntil(async () => await popup.locator("#site-manager-list li").first().getAttribute("data-site-id") === "omniai");
   assert.equal(signInRequests, 0);
   assert.equal((await state()).history.length, 0);
-  await popup.locator("#site-order-section summary").click();
-  await popup.locator('#site-order-list button[data-site-id="anyrouter"][data-direction="-1"]').click();
+  await popup.locator("#site-manager-toggle").click();
+  await popup.locator('#site-manager-list button[data-site-id="anyrouter"][data-direction="-1"]').click();
   await waitUntil(async () => (await state()).settings.siteOrder[0] === "anyrouter");
   await waitUntil(() => popup.locator("#locale-select").isEnabled());
-  await popup.locator("#site-order-list li").nth(0).dragTo(popup.locator("#site-order-list li").nth(2));
+  await popup.locator("#site-manager-list li").nth(0).dragTo(popup.locator("#site-manager-list li").nth(2));
   await waitUntil(async () => (await state()).settings.siteOrder[0] === "omniai");
   await waitUntil(() => popup.locator("#locale-select").isEnabled());
-  assert.equal(await popup.locator("#other-site option").nth(1).getAttribute("value"), "omniai");
-  await popup.locator("#site-order-list li").nth(2).dragTo(popup.locator("#site-order-list li").nth(0));
+  assert.equal(await popup.locator("#site-manager-list li").first().getAttribute("data-site-id"), "omniai");
+  await popup.locator("#site-manager-list li").nth(2).dragTo(popup.locator("#site-manager-list li").nth(0));
   await waitUntil(async () => (await state()).settings.siteOrder[0] === "anyrouter");
   await waitUntil(() => popup.locator("#locale-select").isEnabled());
-  await popup.locator("#site-order-section summary").click();
+  await setSiteEnabled("xingchi", true);
+  await waitUntil(async () => (await state()).settings.siteEnabled.xingchi === true);
+  await popup.locator('.site-card[data-site-id="xingchi"]').waitFor();
+  assert.equal(await popup.locator('.site-card[data-site-id="xingchi"]').count(), 1);
+  assert.equal(signInRequests, 0);
+  await waitUntil(async () => (await popup.locator("#site-host").textContent()).includes("xingchiapi.com"));
+  await popup.screenshot({ path: resolve(artifacts, "popup-site-manager.png"), fullPage: true });
+  await setSiteEnabled("xingchi", false);
+  await waitUntil(async () => (await state()).settings.siteEnabled.xingchi === false);
+  assert.equal(await popup.locator("#site-details").isVisible(), false);
+  await popup.locator('#site-manager-list input[data-site-id="xingchi"]').focus();
+  await popup.keyboard.press("Escape");
+  assert.equal(await popup.locator("#site-manager-panel").isVisible(), false);
+  assert.equal(await popup.locator("#site-manager-toggle").getAttribute("aria-expanded"), "false");
+  assert.equal(await popup.locator("#site-manager-toggle").evaluate(button => button === document.activeElement), true);
+  assert.equal(await popup.locator(".site-card").count(), 0);
+  assert.equal(await popup.locator("#empty-sites").isVisible(), true);
 
-  await popup.locator("#site-enabled").check();
+  await setSiteEnabled("anyrouter", true);
   await waitUntil(() => popup.locator("#check-all").isEnabled());
   await popup.reload();
   await waitUntil(() => popup.locator("#check-all").isEnabled());
-  assert.equal(await popup.locator("#site-enabled").isChecked(), true);
+  assert.equal(await popup.locator('#site-manager-list input[data-site-id="anyrouter"]').isChecked(), true);
   assert.equal(await popup.locator(".site-card").count(), 1);
-  assert.equal(await popup.locator('#other-site option[value="anyrouter"]').count(), 0);
+  assert.equal(await popup.locator("#site-details").isVisible(), true);
+  assert.equal(await popup.locator('.site-card[data-selected="true"]').getAttribute("data-site-id"), "anyrouter");
   const profilePage = await context.newPage();
   profilePage.on("pageerror", error => errors.push(error.message));
   await profilePage.goto("https://anyrouter.top/profile");
@@ -205,6 +244,25 @@ try {
   await popup.locator("#check-now").click();
   await waitUntil(async () => (await state()).lastResult.cached === true && !(await state()).running);
   assert.equal(signInRequests, beforeManual + 1);
+
+  await waitUntil(() => popup.locator("#refresh-all").isEnabled());
+  await popup.locator("#refresh-all").click();
+  await waitUntil(async () => (await popup.locator(".site-card-usage").textContent()) === "$1.25");
+  assert.equal(await popup.locator("#today-usage").textContent(), "$1.25");
+  assert.equal(await popup.locator(".site-card-state").count(), 0);
+  assert.equal(signInRequests, beforeManual + 1);
+  assert.equal((await state()).completed["101"], dayKey());
+  await waitUntil(() => popup.locator("#refresh-all").isEnabled());
+  await popup.screenshot({ path: resolve(artifacts, "popup-daily-usage.png"), fullPage: true });
+  const usageState = await state();
+  for (const patch of [{ day: "2000-01-01" }, { accountId: "999" }]) {
+    const stale = structuredClone(usageState);
+    Object.assign(stale.sites.anyrouter.dailyUsage, patch);
+    await worker.evaluate(data => chrome.storage.local.set(data), { [STORAGE_KEY]: stale });
+    await waitUntil(async () => (await popup.locator(".site-card-usage").textContent()) === "—");
+  }
+  await worker.evaluate(data => chrome.storage.local.set(data), { [STORAGE_KEY]: usageState });
+  await waitUntil(async () => (await popup.locator(".site-card-usage").textContent()) === "$1.25");
 
   await profilePage.close();
   checkedInServer = false;
@@ -283,13 +341,22 @@ try {
 
   const claims = [];
   let openMindsUser = 301;
+  let xingchiExpired = false;
+  let xingchiPageLoads = 0;
   await context.route("https://xingchiapi.com/**", route => {
     const path = new URL(route.request().url()).pathname;
     assert.equal(route.request().method(), "GET");
-    if (path === "/api/v1/auth/me") return route.fulfill(json({ code: 0, data: { id: 107, balance: 3.75 } }));
-    return route.fulfill({ contentType: "text/html", body: `<div id="app"></div><script>localStorage.setItem('auth_token', 'XINGCHI_FIXTURE')</script>` });
+    if (path === "/api/v1/auth/me") {
+      if (xingchiExpired && route.request().headers().authorization === "Bearer XINGCHI_FIXTURE") {
+        return route.fulfill({ ...json({ code: "TOKEN_EXPIRED" }), status: 401 });
+      }
+      return route.fulfill(json({ code: 0, data: { id: 107, balance: 3.75 } }));
+    }
+    if (path === "/api/v1/usage/stats") return route.fulfill(json({ code: 0, data: { total_actual_cost: 0 } }));
+    xingchiPageLoads++;
+    return route.fulfill({ contentType: "text/html", body: `<div id="app"></div><script>localStorage.setItem('auth_token', '${xingchiExpired ? "XINGCHI_RENEWED" : "XINGCHI_FIXTURE"}')</script>` });
   });
-  await popup.locator("#other-site").selectOption("xingchi");
+  await chooseSite("xingchi");
   await waitUntil(async () => (await popup.locator("#site-host").textContent()).includes("xingchiapi.com"));
   await popup.locator("#token-panel summary").click();
   await popup.locator("#token-detect").click();
@@ -301,6 +368,17 @@ try {
   assert.match(await popup.locator("#token-status").textContent(), /#107/);
   await popup.locator("#refresh-balance").click();
   await waitUntil(async () => (await popup.locator("#balance").textContent()) === "$3.75");
+  await waitUntil(() => popup.locator("#refresh-balance").isEnabled());
+  xingchiExpired = true;
+  await popup.locator("#refresh-balance").click();
+  await waitUntil(async () => (await popup.locator("#access-token").inputValue()) === "XINGCHI_RENEWED");
+  await waitUntil(() => popup.locator("#refresh-balance").isEnabled());
+  const loadsAfterRenewal = xingchiPageLoads;
+  await popup.locator("#refresh-balance").click();
+  await waitUntil(async () => (await state()).sites.xingchi.lastResult.viaToken === true && !(await state()).running);
+  assert.equal(xingchiPageLoads, loadsAfterRenewal);
+  await popup.reload();
+  await waitUntil(async () => (await popup.locator("#access-token").inputValue()) === "XINGCHI_RENEWED");
   assert.doesNotMatch(JSON.stringify(await state()), /XINGCHI_FIXTURE/);
 
   await context.route("https://openminds.one/**", route => {
@@ -335,8 +413,8 @@ try {
   const saved = await state();
   saved.sites.openminds.lastResult = { status: "login_required", day: dayKey(), messageKey: "res.verifyAccountFailed" };
   await worker.evaluate(data => chrome.storage.local.set(data), { [STORAGE_KEY]: saved });
-  await popup.locator("#other-site").selectOption("openminds");
-  await waitUntil(async () => (await popup.locator("#status-title").textContent()) === "OpenMinds 未加入全部签到");
+  await chooseSite("openminds");
+  await waitUntil(async () => (await popup.locator("#status-title").textContent()) === "等待本轮签到");
   const probeWebsite = async () => {
     await popup.locator("#token-panel summary").click();
     assert.equal(await popup.locator("#access-token").isVisible(), true);
@@ -346,7 +424,7 @@ try {
   await probeWebsite();
   assert.deepEqual((await state()).sites.openminds.completed, {});
   assert.deepEqual(claims, []);
-  assert.equal((await state()).settings.siteEnabled.openminds, false);
+  assert.equal((await state()).settings.siteEnabled.openminds, true);
   await popup.locator("#refresh-balance").click();
   await waitUntil(async () => (await popup.locator("#status-title").textContent()) === "今日已完成签到");
   assert.equal(await popup.locator("#account").textContent(), "OpenMinds #301");
@@ -369,12 +447,24 @@ try {
   // Jarvis displays the offer inside the iframe and the available balance in the parent header.
   const perksActions = [];
   let available = "$10.25";
+  let jarvisExpired = false;
+  let jarvisPageLoads = 0;
   await context.route("https://jarvisai.to/**", route => {
     const { pathname } = new URL(route.request().url());
-    if (pathname === "/api/v1/auth/me") return route.fulfill(json({ code: 0, data: { id: 407, balance: Number(available.slice(1)) } }));
-    if (pathname === "/custom/perks") return route.fulfill({ contentType: "text/html; charset=utf-8", body: `
+    if (pathname === "/api/v1/auth/me") {
+      if (jarvisExpired && route.request().headers().authorization === "Bearer JARVIS_FIXTURE") {
+        return route.fulfill({ ...json({ code: "TOKEN_EXPIRED" }), status: 401 });
+      }
+      assert.equal(route.request().method(), "GET");
+      return route.fulfill(json({ code: 0, data: { id: 407, balance: Number(available.slice(1)) } }));
+    }
+    if (pathname === "/api/v1/usage/stats") return route.fulfill(json({ code: 0, data: { total_actual_cost: 0 } }));
+    if (pathname === "/custom/perks") {
+      jarvisPageLoads++;
+      return route.fulfill({ contentType: "text/html; charset=utf-8", body: `
       <div id="app"><header><span>冻结金额</span><span>$50.00</span><span>可用余额</span><span>${available}</span></header>
-       <iframe class="custom-embed-frame" src="/perks/?user_id=407"></iframe></div><script>localStorage.setItem('auth_token', 'JARVIS_FIXTURE')</script>` });
+        <iframe class="custom-embed-frame" src="/perks/?user_id=407"></iframe></div><script>localStorage.setItem('auth_token', '${jarvisExpired ? "JARVIS_RENEWED" : "JARVIS_FIXTURE"}')</script>` });
+    }
     if (pathname === "/perks/") return route.fulfill({ contentType: "text/html; charset=utf-8", body: `
       <div id="hello">用得越多，额度越多。</div><div id="ciamt">$340</div>
       <button onclick="fetch('/box')">开箱</button><button id="cib">签到领取 $340</button><div id="cim"></div>
@@ -391,26 +481,43 @@ try {
     if (pathname === "/daily") available = "$25.75";
     return route.fulfill({ body: "" });
   });
-  await popup.locator("#other-site").selectOption("jarvis");
+  await chooseSite("jarvis");
   await waitUntil(async () => (await popup.locator("#site-host").textContent()) === "贾维斯公益站 (jarvisai.to)");
   await popup.locator("#token-panel summary").click();
   assert.equal(await popup.locator("#access-token").isVisible(), true);
   await popup.locator("#token-detect").click();
   await waitUntil(async () => (await popup.locator("#access-token").inputValue()) === "JARVIS_FIXTURE");
-  await popup.locator("#other-site").selectOption("xingchi");
-  await waitUntil(async () => (await popup.locator("#access-token").inputValue()) === "XINGCHI_FIXTURE");
-  await popup.locator("#other-site").selectOption("jarvis");
+  await chooseSite("xingchi");
+  await waitUntil(async () => (await popup.locator("#access-token").inputValue()) === "XINGCHI_RENEWED");
+  await chooseSite("jarvis");
   await waitUntil(async () => (await popup.locator("#access-token").inputValue()) === "JARVIS_FIXTURE");
   assert.deepEqual(perksActions, []);
-  assert.equal(await popup.locator("#site-enabled").isChecked(), false);
+  assert.equal(await popup.locator('#site-manager-list input[data-site-id="jarvis"]').isChecked(), true);
   const tabsBeforeJarvisRefresh = await worker.evaluate(() => chrome.tabs.query({ url: "https://jarvisai.to/*" }));
   assert.equal(tabsBeforeJarvisRefresh.length, 0);
   await popup.locator("#refresh-balance").click();
   await waitUntil(async () => (await popup.locator("#balance").textContent()) === "$10.25");
   assert.equal((await state()).sites.jarvis.lastResult.viaToken, true);
+  await waitUntil(async () => (await popup.locator("#today-usage").textContent()) === "$0.00");
   assert.equal((await worker.evaluate(() => chrome.tabs.query({ url: "https://jarvisai.to/*" }))).length, 0);
   assert.deepEqual(perksActions, []);
   assert.deepEqual((await state()).sites.jarvis.completed, {});
+  jarvisExpired = true;
+  await popup.locator("#refresh-balance").click();
+  await waitUntil(async () => (await popup.locator("#access-token").inputValue()) === "JARVIS_RENEWED"
+    && await popup.locator("#refresh-balance").isEnabled());
+  const jarvisCredential = await worker.evaluate(async () => (await chrome.storage.local.get("accountToken:jarvis"))["accountToken:jarvis"]);
+  assert.equal(jarvisCredential.token, "JARVIS_RENEWED");
+  assert.equal(jarvisCredential.userId, "407");
+  assert.deepEqual(perksActions, []);
+  assert.deepEqual((await state()).sites.jarvis.completed, {});
+  assert.doesNotMatch(JSON.stringify(await state()), /JARVIS_FIXTURE|JARVIS_RENEWED|detectedCredential/);
+  const loadsAfterJarvisRenewal = jarvisPageLoads;
+  await popup.locator("#refresh-balance").click();
+  await waitUntil(async () => (await state()).sites.jarvis.lastResult.viaToken === true && !(await state()).running);
+  assert.equal(jarvisPageLoads, loadsAfterJarvisRenewal);
+  await popup.reload();
+  await waitUntil(async () => (await popup.locator("#access-token").inputValue()) === "JARVIS_RENEWED");
   await popup.locator("#check-now").click();
   await waitUntil(async () => (await popup.locator("#quota-change").textContent()) === "+$15.50");
   assert.equal(await popup.locator("#balance").textContent(), "$25.75");
@@ -450,15 +557,14 @@ try {
   const chat = await context.newPage();
   await chat.goto("https://web.telegram.org/k/#@keyruobot");
   await popup.bringToFront();
-  await popup.locator("#other-site").selectOption("keyruo");
+  await chooseSite("keyruo");
   await waitUntil(async () => (await popup.locator("#site-host").textContent()).includes("KEY RUO"));
-  await popup.locator("#site-enabled").check();
   await popup.locator('.site-card[data-site-id="keyruo"]').waitFor();
   assert.equal((await state()).sites.keyruo.history.length, 0);
   await waitUntil(() => popup.locator("#locale-select").isEnabled());
-  await popup.locator("#site-order-section summary").click();
+  await popup.locator("#site-manager-toggle").click();
   for (let index = 0; index < 6; index++) {
-    await popup.locator('#site-order-list button[data-site-id="keyruo"][data-direction="-1"]').click();
+    await popup.locator('#site-manager-list button[data-site-id="keyruo"][data-direction="-1"]').click();
     await waitUntil(() => popup.locator("#locale-select").isEnabled());
   }
   assert.deepEqual(await popup.locator(".site-card").evaluateAll(cards => cards.map(card => card.dataset.siteId)), ["keyruo", "anyrouter"]);
@@ -501,12 +607,13 @@ try {
   assert.equal((await worker.evaluate(() => chrome.tabs.query({ url: "https://*.keyruo.com/*" }))).length, 0);
   assert.equal(await chat.locator("button").getAttribute("data-clicked"), null);
   await chat.close();
-  await popup.locator("#site-enabled").uncheck();
-  await waitUntil(async () => await popup.locator("#other-site").inputValue() === "keyruo");
+  const keyRuoRecords = (await state()).sites.keyruo.quotaRecords;
+  await setSiteEnabled("keyruo", false);
+  await waitUntil(async () => (await popup.locator("#site-host").textContent()).includes("anyrouter.top"));
   assert.equal(await popup.locator(".site-card").count(), 1);
-  assert.equal(await popup.locator("#quota-change").textContent(), "+300 积分");
-  await popup.locator('.site-card[data-site-id="anyrouter"]').click();
-  await waitUntil(async () => await popup.locator("#other-site").inputValue() === "");
+  assert.equal(await popup.locator('.site-card[data-site-id="keyruo"]').count(), 0);
+  assert.equal(await popup.locator('.site-card[data-selected="true"]').getAttribute("data-site-id"), "anyrouter");
+  assert.deepEqual((await state()).sites.keyruo.quotaRecords, keyRuoRecords);
 
   const widths = [320, 380, 768, 1024, 1440];
   for (const locale of ["en", "zh-TW", "zh-CN"]) {
@@ -516,12 +623,17 @@ try {
       await popup.setViewportSize({ width, height: 900 });
       const layout = await popup.evaluate(() => ({ scroll: document.documentElement.scrollWidth, viewport: window.innerWidth }));
       assert.ok(layout.scroll <= layout.viewport, `Horizontal overflow at ${width}px (${locale})`);
+      await popup.locator("#site-manager-toggle").click();
+      const managerLayout = await popup.evaluate(() => ({ scroll: document.documentElement.scrollWidth, viewport: window.innerWidth }));
+      assert.ok(managerLayout.scroll <= managerLayout.viewport, `Manager overflow at ${width}px (${locale})`);
+      if (width === 320) await popup.screenshot({ path: resolve(artifacts, `popup-site-manager-${locale}-320.png`), fullPage: true });
+      await popup.locator("#site-manager-toggle").click();
     }
   }
   assert.deepEqual(errors, []);
   console.log(JSON.stringify({ extensionLoaded: true, manualCheckin: true, duplicatePrevented: true,
     temporaryTabClosed: true, userTabRetained: true, expiredLoginHandled: true,
-    settingsPersisted: true, threeLanguages: true, customSiteOrder: true, manualBatchOnly: true, verificationHandled: true,
+    settingsPersisted: true, threeLanguages: true, customSiteOrder: true, siteManagement: true, manualBatchOnly: true, verificationHandled: true,
     dailyQuotaLedger: true, pendingCreditHandled: true, readonlyBalanceRefresh: true,
     preExistingWebsiteCheckinHandled: true, openMindsDailyClaim: true, jarvisDailyClaim: true, keyRuoPoints: true, keyboardTabStops: tabStops,
     widths, pageErrors: errors,

@@ -71,6 +71,25 @@ function fakeBrowser({ initial = {}, tabs = [], results = [success], hold, activ
 
 const popupSender = { url: "chrome-extension://test-extension/popup/popup.html" };
 
+test("批量刷新按已选顺序只读查询，保存账号用量，不更改签到完成记录", async () => {
+  const mock = fakeBrowser({
+    initial: { settings: { siteEnabled: { anyrouter: true, xingchi: true }, siteOrder: ["xingchi", "anyrouter"] } },
+    results: options => {
+      assert.equal(options.args[0].operation, "probe");
+      assert.equal(options.args[0].includeUsage, true);
+      return { status: "ready", account: success.account, balanceQuota: 42,
+        dailyUsage: { quota: 0, day: "2026-11-09", checkedAt: timestamp, token: "MUST_NOT_LEAK" } };
+    }
+  });
+  const worker = createWorker(mock.api, { now: () => timestamp });
+  const state = await worker.handleMessage({ type: "REFRESH_BALANCE", all: true }, popupSender);
+  assert.deepEqual(mock.calls.execute.map(call => call.args[0].site.id), ["xingchi", "anyrouter"]);
+  assert.deepEqual(state.sites.anyrouter.dailyUsage, { quota: 0, day: "2026-11-09", checkedAt: timestamp, accountId: "101" });
+  assert.deepEqual(state.sites.anyrouter.completed, {});
+  assert.equal(JSON.stringify(state).includes("MUST_NOT_LEAK"), false);
+  assert.equal((await worker.snapshot()).sites.anyrouter.dailyUsage.quota, 0);
+});
+
 test("首次使用自动提取令牌并通过 API 签到，之后刷新不再打开网页", async () => {
   const mock = fakeBrowser({ results: () => ({ status: "ready", webBearer: true, account: { id: "42" },
     detectedCredential: { kind: "accessToken", token: "AUTO_FIXTURE" } }) });
@@ -86,7 +105,7 @@ test("首次使用自动提取令牌并通过 API 签到，之后刷新不再打
   assert.equal(mock.calls.execute.length, 1);
   await worker.handleMessage({ type: "REFRESH_BALANCE", siteId: "xingchi" }, popupSender);
   assert.equal(mock.calls.execute.length, 1);
-  assert.deepEqual(requests.map(request => request.method), ["GET", "GET", "GET", "GET"]);
+  assert.deepEqual(requests.map(request => request.method), ["GET", "GET", "GET", "GET", "GET"]);
 });
 
 test("首次使用无法取得令牌时继续原有网页流程", async () => {
@@ -119,7 +138,7 @@ test("账号令牌独立保存，验证、刷新、签到都直连指定站点�
     assert.equal(saved.sites[site.id].history.length, 0);
     assert.equal(calls.length, 1);
     const state = await send("REFRESH_BALANCE");
-    assert.equal(calls.length, 2);
+    assert.equal(calls.length, 3);
     if (site.id === "keyruo") {
       assert.equal(state.sites.keyruo.platformBalance.quota, 0);
       assert.equal(state.sites.keyruo.account, null);
@@ -127,7 +146,7 @@ test("账号令牌独立保存，验证、刷新、签到都直连指定站点�
     } else {
       const checked = await send("CHECK_NOW");
       assert.equal(checked.sites[site.id].lastResult.status, "already");
-      assert.equal(calls.length, 4);
+      assert.equal(calls.length, 5);
     }
     for (const call of calls) {
       assert.equal(call.origin, site.id === "keyruo" ? "https://www.keyruo.com" : site.origin);
@@ -332,6 +351,66 @@ test("手填令牌验证失败不覆盖原账号，账号冲突和签到提交�
   assert.doesNotMatch(JSON.stringify(mock.calls.execute), /TEST_SECRET/);
 });
 
+test("九站网页流程统一保存同账号新令牌，重启后刷新直连正确协议的 API 且不泄露令牌", async () => {
+  const scenarios = SITES.flatMap(site => (site.balanceOrigins ? ["probe"] : ["probe", "checkin"])
+    .map(operation => ({ site, operation })));
+  for (const { site, operation } of scenarios) {
+    const siteId = site.id;
+    const mock = fakeBrowser({ results: options => {
+      assert.equal(options.args[0].extractCredential, true);
+      if (!site.balanceOrigins && (operation === "probe" || site.tokenMode === "checkin")) assert.equal(options.args[0].expectedAccountId, "42");
+      return { status: operation === "probe" ? "ready" : "already", account: { id: "42" }, balanceQuota: 500000,
+        quota: 500000,
+        serverCheckedIn: operation === "checkin", detectedCredential: { kind: "accessToken", token: "NEW_WEB_SECRET" } };
+    } });
+    mock.store[`accountToken:${siteId}`] = { token: "EXPIRED_SECRET", userId: "42" };
+    const requests = [];
+    const fetch = async (url, init) => {
+      requests.push({ url, init });
+      if (init.headers.Authorization === "Bearer EXPIRED_SECRET") return Response.json({ code: "TOKEN_EXPIRED" }, { status: 401 });
+      assert.equal(init.headers.Authorization, "Bearer NEW_WEB_SECRET");
+      const path = new URL(url).pathname;
+      assert.ok(["/api/user/self", "/api/log/self/stat", "/api/v1/auth/me", "/api/v1/usage/stats"].includes(path), `${siteId}: ${path}`);
+      if (["openminds", "jarvis"].includes(siteId)) assert.ok(path.startsWith("/api/v1/"), `${siteId} must use Sub2API to verify the new token`);
+      return Response.json({ success: true, code: 0, data: url.includes("/usage/") ? { total_actual_cost: 0 } : { id: 42, balance: 1, quota: 500000 } });
+    };
+    let worker = createWorker(mock.api, { now: () => timestamp, fetch });
+    const fallback = await worker.runCheckin({ siteId, operation });
+    const fallbackResult = site.balanceOrigins ? fallback.sites[siteId].platformBalance : fallback.sites[siteId].lastResult;
+    if (operation === "probe" || site.tokenMode === "checkin") assert.equal(fallbackResult.tokenFallback, true);
+    assert.equal(mock.store[`accountToken:${siteId}`].token, "NEW_WEB_SECRET", `${siteId}: ${operation}`);
+    assert.equal(fallback.sites[siteId].credentialProbe.accessToken, "valid");
+    assert.equal(fallback.sites[siteId].tokenUpdatedAt, timestamp);
+    assert.doesNotMatch(JSON.stringify([fallback, mock.store[STORAGE_KEY]]), /NEW_WEB_SECRET|EXPIRED_SECRET|detectedCredential/);
+    assert.equal(mock.calls.execute.length, 1);
+    assert.ok(requests.every(request => request.init.method === "GET"));
+    worker = createWorker(mock.api, { now: () => timestamp, fetch });
+    const next = await worker.runCheckin({ siteId, operation: "probe" });
+    const nextResult = site.balanceOrigins ? next.sites[siteId].platformBalance : next.sites[siteId].lastResult;
+    assert.equal(nextResult.viaToken, true);
+    assert.equal(mock.calls.execute.length, 1);
+  }
+});
+
+test("网页新令牌验证失败或账号不一致时保留旧凭据和网页结果", async () => {
+  const scenarios = ["xingchi", "jarvis", "openminds"].flatMap(siteId => ["mismatch", "invalid", "network", "websiteMismatch"]
+    .map(failure => ({ siteId, failure })));
+  for (const { siteId, failure } of scenarios) {
+    const mock = fakeBrowser({ results: [{ status: "ready", account: { id: failure === "websiteMismatch" ? "43" : "42" },
+      balanceQuota: 123, detectedCredential: { kind: "accessToken", token: "UNVERIFIED_SECRET" } }] });
+    mock.store[`accountToken:${siteId}`] = { token: "OLD_SECRET", userId: "42" };
+    const worker = createWorker(mock.api, { fetch: async (_url, init) => {
+      if (init.headers.Authorization === "Bearer OLD_SECRET" || failure === "invalid") return Response.json({ code: 401 }, { status: 401 });
+      if (failure === "network") throw new Error("offline");
+      return Response.json({ code: 0, data: { id: 43, balance: 1 } });
+    } });
+    const state = await worker.runCheckin({ siteId, operation: "probe" });
+    assert.equal(mock.store[`accountToken:${siteId}`].token, "OLD_SECRET");
+    assert.equal(state.sites[siteId].lastResult.balanceQuota, 123);
+    assert.doesNotMatch(JSON.stringify([state, mock.store[STORAGE_KEY]]), /UNVERIFIED_SECRET|OLD_SECRET|detectedCredential/);
+  }
+});
+
 test("手填令牌 API 失败时回退网页登录；网页登录失败后自动提示令牌入口", async () => {
   const mock = fakeBrowser({ results: [{ status: "ready", account: { id: "42", username: "web-user" }, balanceQuota: 100 }] });
   const worker = createWorker(mock.api, { now: () => timestamp, sleep: async () => {}, fetch: async () => Response.json({ code: 403, message: "denied" }, { status: 403 }) });
@@ -487,7 +566,7 @@ test("贾维斯签到后账号切换、跨日或读取失败时保留回执，�
     assert.equal(jarvis.quotaRecords[0].beforeQuota, 500_000);
     assert.equal(jarvis.quotaRecords[0].afterQuota, null);
     assert.deepEqual(mock.calls.execute.map(call => call.args[0].operation), ["probe", "checkin", "probe"]);
-    assert.ok(mock.calls.execute.every(call => call.world === "ISOLATED"));
+    assert.deepEqual(mock.calls.execute.map(call => call.world), ["MAIN", "ISOLATED", "ISOLATED"]);
     assert.deepEqual(mock.calls.removed, mock.calls.created);
     assert.ok(mock.tabMap.has(33));
   }
@@ -670,6 +749,19 @@ test("同时收到全站签到和单站信号时复用进行中的全站任务�
   const [one, two] = await Promise.all([first, second]);
   assert.equal(mock.calls.execute.length, 1);
   assert.deepEqual(one.completed, two.completed);
+});
+
+test("同时请求刷新与签到时分别排队，重复刷新复用同一任务", async () => {
+  const mock = fakeBrowser({ results: options => options.args[0].operation === "probe"
+    ? { ...success, status: "ready", posted: false } : success });
+  const worker = createWorker(mock.api, { now: () => timestamp });
+  const refresh = worker.runCheckin({ operation: "probe" });
+  const duplicate = worker.runCheckin({ operation: "probe" });
+  const checkin = worker.runCheckin();
+  assert.equal(refresh, duplicate);
+  assert.notEqual(refresh, checkin);
+  await Promise.all([refresh, duplicate, checkin]);
+  assert.deepEqual(mock.calls.execute.map(call => call.args[0].operation), ["probe", "checkin"]);
 });
 
 test("服务 worker 重启时回收遗留的后台页并清除运行锁", async () => {
