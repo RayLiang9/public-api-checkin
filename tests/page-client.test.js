@@ -488,6 +488,48 @@ test("ChatflowsAI (resetHour=12) 在正午前使用上一日 period_key 并正�
   assert.equal(result.rewardQuota, 50 * 500_000);
 });
 
+test("星驰探测只需账号验证成功，缺少余额也能识别网页令牌", async () => {
+  const site = getSite("xingchi");
+  const { result, requests } = await simulate([
+    { body: { code: 0, data: { id: 107 } } }
+  ], { site, operation: "probe", identityOnly: true }, {
+    location: { origin: site.origin }, localStorage: { getItem: key => key === "auth_token" ? "TEST" : null }
+  });
+  assert.equal(result.status, "ready");
+  assert.equal(result.webBearer, true);
+  assert.deepEqual(requests.map(request => request.init.method), ["GET"]);
+});
+
+test("自动提取返回刷新后的 Access Token，刷新令牌不离开网页", async () => {
+  const site = getSite("xingchi");
+  const store = new Map([["auth_token", "EXPIRED_FIXTURE"], ["refresh_token", "REFRESH_FIXTURE"]]);
+  const { result, requests } = await simulate([
+    { status: 401, body: { code: 401 } },
+    { body: { code: 0, data: { access_token: "FRESH_FIXTURE" } } },
+    { body: { code: 0, data: { id: 107 } } }
+  ], { site, operation: "probe", identityOnly: true, extractCredential: true }, {
+    location: { origin: site.origin },
+    localStorage: { getItem: key => store.get(key) ?? null, setItem: (key, value) => store.set(key, value) }
+  });
+  assert.equal(result.detectedCredential.token, "FRESH_FIXTURE");
+  assert.doesNotMatch(JSON.stringify(result), /REFRESH_FIXTURE|EXPIRED_FIXTURE/);
+  assert.deepEqual(requests.map(request => request.init.method), ["GET", "POST", "GET"]);
+});
+
+test("ChatflowsAI 签到状态缺失、周期过期、重置时间或用户不符时停止提交", async () => {
+  const site = getSite("chatflows");
+  for (const patch of [{ checked_in: null }, { period_key: "2026-12-01" }, { reset_hour: 0 }, { user_id: 108 }]) {
+    const { result, requests } = await simulate([
+      { body: { code: 0, data: { id: 107, balance: 20 } } },
+      { body: { code: 0, data: { checked_in: false, period_key: "2026-12-02", reset_hour: 12, ...patch } } }
+    ], { site }, {
+      location: { origin: site.origin }, localStorage: { getItem: key => key === "auth_token" ? "TEST" : null }
+    });
+    assert.equal(result.status, patch.user_id ? "account_changed" : "interface_changed");
+    assert.deepEqual(requests.map(request => request.init.method), ["GET", "GET"]);
+  }
+});
+
 test("AgentRouter (newapi-relogin) 今日 type=4 日志已有签到记录时直接确认且不登出", async () => {
   const store = new Map([["user", JSON.stringify({ id: 108, username: "demo_agent" })]]);
   const { result, requests } = await simulate([

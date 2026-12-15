@@ -304,6 +304,65 @@ function renderCredentials(siteState, busy) {
   $("cred-clear").disabled = busy;
 }
 
+function renderTokenPanel(siteState, busy) {
+  const { site, tokenUserId } = siteState;
+  const panel = $("token-panel");
+  const changed = panel.dataset.site !== site.id;
+  if (changed) {
+    panel.dataset.site = site.id;
+    delete panel.dataset.manual;
+    panel.open = false;
+    $("access-token").value = "";
+    $("token-error").hidden = true;
+  }
+  if (changed || panel.dataset.tokenUserId !== String(tokenUserId ?? "")) {
+    panel.dataset.tokenUserId = String(tokenUserId ?? "");
+    if (tokenUserId) void send("GET_ACCESS_TOKEN", { siteId: site.id }).then(saved => {
+      if (currentState?.selectedSiteId === site.id && panel.dataset.site === site.id && !$("access-token").value) {
+        $("access-token").value = saved.token;
+      }
+    }).catch(() => {});
+  }
+  panel.hidden = false;
+  $("token-detect").disabled = busy;
+  const probe = siteState.credentialProbe;
+  const usingWeb = site.tokenMode && !tokenUserId && ["bearer", "signedIn"].includes(probe?.website);
+  const showManual = usingWeb && !panel.dataset.manual && !$("access-token").value;
+  $("token-manual").hidden = !showManual;
+  $("token-manual").disabled = busy;
+  $("token-form").hidden = $("token-help").hidden = false;
+  const balanceOnly = site.tokenMode === "balance";
+  const last = balanceOnly ? siteState.platformBalance : siteState.lastResult;
+  const currentMode = Boolean(last?.viaToken) === Boolean(tokenUserId);
+  const failed = last?.tokenFallback
+    ? ["login_required", "account_changed", "network_error", "server_error", "interface_changed"].includes(last?.status)
+    : currentMode && ["login_required", "account_changed"].includes(last?.status);
+  const identified = currentMode && (balanceOnly ? last?.status === "ready" : last?.account?.id);
+  if (failed && (changed || panel.dataset.failed !== "true")) panel.open = true;
+  panel.dataset.failed = String(failed);
+  $("token-status").textContent = last?.tokenFallback
+    ? t(failed ? "ui.tokenFallbackFailed" : "ui.tokenFallback")
+    : tokenUserId
+    ? t(failed ? "ui.tokenFailed" : "ui.tokenActive", { id: tokenUserId })
+    : t(failed ? "ui.tokenMissing" : identified ? "ui.tokenDetected" : "ui.tokenAuto");
+  $("token-hint").textContent = t(!site.tokenMode ? "ui.probeWebsiteOnly" : balanceOnly ? "ui.tokenBalanceHint" : "ui.tokenCheckinHint", { site: localizeSiteName(site) });
+  $("token-help").textContent = t(site.protocol.startsWith("sub2api-") ? "ui.sub2TokenHelp" : "ui.tokenHelp");
+  $("token-clear").hidden = !tokenUserId;
+  $("probe-result").hidden = !probe;
+  if (probe) {
+    const token = { valid: "ui.probeValid", missing: "ui.probeMissing", unavailable: "ui.probeUnavailable", mismatch: "res.accountChanged" };
+    const web = { bearer: "ui.probeBearer", signedIn: "ui.tokenDetected", login: "status.login_required", mismatch: "res.accountChanged",
+      verification: "status.verification_required", network: "status.network_error", unknown: "ui.probeUnknown" };
+    const webStatus = web[probe.website] && t(web[probe.website]);
+    const tokenStatus = usingWeb ? t("ui.webLoginReady") : token[probe.accessToken] && t(token[probe.accessToken]);
+    $("probe-result").textContent = [formatTime(probe.checkedAt, true), webStatus, tokenStatus].filter(Boolean).join(" · ");
+    if (!failed) $("token-status").textContent = tokenUserId ? t("ui.tokenActive", { id: tokenUserId }) : webStatus || tokenStatus;
+  } else if (!site.tokenMode && failed) {
+    $("token-status").textContent = statusLabel(last.status);
+  }
+  for (const input of $("token-form").elements) input.disabled = busy;
+}
+
 function render(state) {
   currentState = state;
   document.documentElement.lang = setLocale(state.settings?.locale);
@@ -340,6 +399,8 @@ function render(state) {
     ? t("ui.connectingSiteMessage", { site: siteName })
     : warning || (result?.day === siteState.today && result.messageKey === "res.balanceFull") ? formatResultMessage(result)
     : complete ? credit.detail
+    : result?.tokenFallback ? t("ui.tokenFallback")
+    : siteState.tokenUserId && site.tokenMode === "checkin" ? t("ui.tokenActive", { id: siteState.tokenUserId })
     : !included ? t("ui.sitePausedMessage")
       : t("ui.firstUseMessage", { host: site.host, note: scheduleNote });
 
@@ -375,12 +436,13 @@ function render(state) {
   $("site-enabled").disabled = saving || anyRunning;
   $("site-enabled").checked = siteState.enabled;
   renderCredentials(siteState, saving || anyRunning);
+  renderTokenPanel(siteState, saving || anyRunning);
   $("check-all").disabled = saving || anyRunning || !SITES.some(site => state.sites[site.id].enabled);
   $("check-all").textContent = requestingAll || (state.running && !state.running.siteId)
     ? t("ui.runningAll")
     : t("ui.checkAll");
-  $("refresh-balance").disabled = anyRunning;
-  $("check-now").disabled = anyRunning;
+  $("refresh-balance").disabled = saving || anyRunning;
+  $("check-now").disabled = saving || anyRunning;
   if (currentRunning) $("check-label").textContent = t("ui.checkingEllipsis");
 
   $("ledger-site-label").textContent = t("ui.ledgerSiteCount", { site: siteName });
@@ -474,6 +536,66 @@ $("open-console").addEventListener("click", async () => {
     await send("OPEN_CONSOLE", { siteId: currentState?.selectedSiteId || DEFAULT_SITE_ID });
     window.close();
   } catch (error) { feedback(error.message, true); }
+});
+
+async function updateAccessToken(clear) {
+  const siteId = $("token-panel").dataset.site;
+  if (saving || !siteId || currentState?.selectedSiteId !== siteId) return;
+  const token = $("access-token").value;
+  $("access-token").value = "";
+  $("token-error").hidden = true;
+  saving = true;
+  render(currentState);
+  try {
+    currentState = await (clear ? send("CLEAR_ACCESS_TOKEN", { siteId }) : send("SAVE_ACCESS_TOKEN", { siteId, token }));
+    if (!clear && currentState.selectedSiteId === siteId) $("access-token").value = token.trim().replace(/^Bearer +/i, "");
+    if (currentState.selectedSiteId === siteId) $("token-panel").open = false;
+  } catch (error) {
+    if (currentState.selectedSiteId === siteId) {
+      try { currentState = await send("GET_STATE"); } catch { /* Keep the current view if the worker is restarting. */ }
+      $("token-error").textContent = error.message;
+      $("token-error").hidden = false;
+    }
+  } finally {
+    saving = false;
+    render(currentState);
+  }
+}
+
+$("token-form").addEventListener("submit", event => {
+  event.preventDefault();
+  void updateAccessToken(false);
+});
+$("token-clear").addEventListener("click", () => void updateAccessToken(true));
+$("token-manual").addEventListener("click", () => {
+  $("token-panel").dataset.manual = "true";
+  render(currentState);
+  $("access-token").focus();
+});
+$("token-detect").addEventListener("click", async () => {
+  const siteId = currentState?.selectedSiteId;
+  if (saving || !siteId) return;
+  saving = true;
+  delete $("token-panel").dataset.manual;
+  $("token-error").hidden = true;
+  render(currentState);
+  $("probe-result").hidden = false;
+  $("probe-result").textContent = t("ui.probeRunning");
+  try {
+    const detected = await send("DETECT_CREDENTIALS", { siteId });
+    const detectedToken = detected.detectedCredential?.kind === "accessToken" ? detected.detectedCredential.token : "";
+    delete detected.detectedCredential;
+    currentState = detected;
+    if (detectedToken && currentState.sites[siteId]?.tokenUserId) {
+      $("token-panel").dataset.manual = "true";
+      $("access-token").value = detectedToken;
+    }
+  } catch (error) {
+    feedback(error.message, true);
+  } finally {
+    saving = false;
+    render(currentState);
+  }
 });
 
 $("cred-edit").addEventListener("click", () => {

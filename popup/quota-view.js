@@ -10,7 +10,7 @@ export function describeCredit(record, currency = "USD") {
     : evidence.kind === "confirmed" ? t("credit.confirmedTitle")
     : accepted ? t("credit.pendingTitle") : t("credit.waitingTitle");
   const detail = evidence.capped ? t("credit.capped")
-    : record?.siteId === "jarvis" && evidence.kind === "confirmed" && record.reportedRewardQuota != null
+    : ["jarvis", "openminds"].includes(record?.siteId) && evidence.kind === "confirmed" && record.reportedRewardQuota != null
     ? t("credit.receiptConfirmed", { reward: formatQuotaChange(record.reportedRewardQuota, currency) })
     : currency === "POINTS" && accepted && record.serverCheckedIn
     ? t("credit.botConfirmed")

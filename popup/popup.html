@@ -69,6 +69,23 @@
         <p id="balance-note" class="balance-note" hidden></p>
       </section>
 
+      <details class="credentials-panel token-panel" id="token-panel" hidden>
+        <summary><span data-i18n="ui.tokenDetect">探测凭据</span> · <span id="token-status"></span></summary>
+        <p class="credentials-hint" id="token-hint"></p>
+        <p class="credentials-hint" id="probe-result" role="status" hidden></p>
+        <button id="token-detect" type="button" class="button small secondary" data-i18n="ui.tokenDetect"></button>
+        <button id="token-manual" type="button" class="link-btn" aria-controls="token-form" data-i18n="ui.tokenManual" hidden></button>
+        <p class="credentials-hint" id="token-help"></p>
+        <form id="token-form" class="credentials-form" autocomplete="off">
+          <input id="access-token" type="password" autocomplete="off" spellcheck="false" required data-i18n-aria-label="ui.tokenTitle" data-i18n-placeholder="ui.tokenTitle">
+          <div class="cred-form-actions">
+            <button id="token-save" type="submit" class="button small primary" data-i18n="ui.tokenSave"></button>
+            <button id="token-clear" type="button" class="button small secondary" data-i18n="ui.tokenClear" hidden></button>
+          </div>
+        </form>
+        <p class="credentials-hint" id="token-error" role="alert" hidden></p>
+      </details>
+
       <section class="credentials-panel" id="credentials-panel" aria-labelledby="credentials-title" hidden>
         <div class="credentials-head">
           <div>

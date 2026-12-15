@@ -52,7 +52,10 @@ try {
       }));
     }
     if (path === "/api/user/self") {
-      assert.equal(route.request().headers()["authorization"], "Bearer MOCK_BEARER_ACCESS_TOKEN");
+      if (mode === "expired" && route.request().headers()["authorization"] === "Bearer MOCK_BEARER_ACCESS_TOKEN") {
+        return route.fulfill({ ...json({ success: false, message: "Session expired!" }), status: 401 });
+      }
+      assert.equal(route.request().headers()["authorization"], mode === "expired" ? "Bearer MANUAL_MOCK" : "Bearer MOCK_BEARER_ACCESS_TOKEN");
       return route.fulfill(json({ success: true, data: { ...user, quota, used_quota: 0 } }));
     }
     if (path === "/api/user/checkin" && route.request().method() === "GET") {
@@ -221,6 +224,22 @@ try {
   assert.equal(signInRequests, beforeTemporary + 1);
   await popup.screenshot({ path: resolve(artifacts, "popup-login.png"), fullPage: true });
 
+  await popup.locator("#access-token").waitFor();
+  await popup.locator("#token-detect").click();
+  await waitUntil(async () => (await popup.locator("#probe-result").textContent()).includes("需要登录"));
+  await popup.locator("#access-token").fill("MANUAL_MOCK");
+  await popup.locator("#token-save").click();
+  await waitUntil(async () => (await popup.locator("#token-status").textContent()).includes("#101"));
+  assert.equal(await popup.locator("#access-token").inputValue(), "MANUAL_MOCK");
+  assert.equal(signInRequests, beforeTemporary + 1);
+  assert.doesNotMatch(JSON.stringify(await state()), /MANUAL_MOCK/);
+  await popup.locator("#token-panel summary").click();
+  await popup.locator("#token-detect").click();
+  await waitUntil(async () => (await popup.locator("#probe-result").textContent()).includes("已保存的 Access Token 可用"));
+  assert.equal(signInRequests, beforeTemporary + 1);
+  await popup.locator("#token-clear").click();
+  await waitUntil(async () => (await popup.locator("#token-status").textContent()) === "自动识别登录状态");
+
   mode = "challenge";
   await resetAnyRouter();
   const beforeChallenge = signInRequests;
@@ -264,6 +283,26 @@ try {
 
   const claims = [];
   let openMindsUser = 301;
+  await context.route("https://xingchiapi.com/**", route => {
+    const path = new URL(route.request().url()).pathname;
+    assert.equal(route.request().method(), "GET");
+    if (path === "/api/v1/auth/me") return route.fulfill(json({ code: 0, data: { id: 107, balance: 3.75 } }));
+    return route.fulfill({ contentType: "text/html", body: `<div id="app"></div><script>localStorage.setItem('auth_token', 'XINGCHI_FIXTURE')</script>` });
+  });
+  await popup.locator("#other-site").selectOption("xingchi");
+  await waitUntil(async () => (await popup.locator("#site-host").textContent()).includes("xingchiapi.com"));
+  await popup.locator("#token-panel summary").click();
+  await popup.locator("#token-detect").click();
+  await waitUntil(async () => (await popup.locator("#access-token").inputValue()) === "XINGCHI_FIXTURE");
+  const xingchiSession = await worker.evaluate(async () => chrome.storage.local.get("accountToken:xingchi"));
+  assert.equal(xingchiSession["accountToken:xingchi"].userId, "107");
+  await popup.reload();
+  await waitUntil(async () => (await popup.locator("#access-token").inputValue()) === "XINGCHI_FIXTURE");
+  assert.match(await popup.locator("#token-status").textContent(), /#107/);
+  await popup.locator("#refresh-balance").click();
+  await waitUntil(async () => (await popup.locator("#balance").textContent()) === "$3.75");
+  assert.doesNotMatch(JSON.stringify(await state()), /XINGCHI_FIXTURE/);
+
   await context.route("https://openminds.one/**", route => {
     const { pathname } = new URL(route.request().url());
     if (pathname === "/custom/claim") return route.fulfill({ contentType: "text/html",
@@ -298,6 +337,15 @@ try {
   await worker.evaluate(data => chrome.storage.local.set(data), { [STORAGE_KEY]: saved });
   await popup.locator("#other-site").selectOption("openminds");
   await waitUntil(async () => (await popup.locator("#status-title").textContent()) === "OpenMinds 未加入全部签到");
+  const probeWebsite = async () => {
+    await popup.locator("#token-panel summary").click();
+    assert.equal(await popup.locator("#access-token").isVisible(), true);
+    await popup.locator("#token-detect").click();
+    await waitUntil(async () => (await popup.locator("#probe-result").textContent()).includes("已识别网页登录"));
+  };
+  await probeWebsite();
+  assert.deepEqual((await state()).sites.openminds.completed, {});
+  assert.deepEqual(claims, []);
   assert.equal((await state()).settings.siteEnabled.openminds, false);
   await popup.locator("#refresh-balance").click();
   await waitUntil(async () => (await popup.locator("#status-title").textContent()) === "今日已完成签到");
@@ -323,9 +371,10 @@ try {
   let available = "$10.25";
   await context.route("https://jarvisai.to/**", route => {
     const { pathname } = new URL(route.request().url());
+    if (pathname === "/api/v1/auth/me") return route.fulfill(json({ code: 0, data: { id: 407, balance: Number(available.slice(1)) } }));
     if (pathname === "/custom/perks") return route.fulfill({ contentType: "text/html; charset=utf-8", body: `
       <div id="app"><header><span>冻结金额</span><span>$50.00</span><span>可用余额</span><span>${available}</span></header>
-      <iframe class="custom-embed-frame" src="/perks/?user_id=407"></iframe></div>` });
+       <iframe class="custom-embed-frame" src="/perks/?user_id=407"></iframe></div><script>localStorage.setItem('auth_token', 'JARVIS_FIXTURE')</script>` });
     if (pathname === "/perks/") return route.fulfill({ contentType: "text/html; charset=utf-8", body: `
       <div id="hello">用得越多，额度越多。</div><div id="ciamt">$340</div>
       <button onclick="fetch('/box')">开箱</button><button id="cib">签到领取 $340</button><div id="cim"></div>
@@ -344,9 +393,22 @@ try {
   });
   await popup.locator("#other-site").selectOption("jarvis");
   await waitUntil(async () => (await popup.locator("#site-host").textContent()) === "贾维斯公益站 (jarvisai.to)");
+  await popup.locator("#token-panel summary").click();
+  assert.equal(await popup.locator("#access-token").isVisible(), true);
+  await popup.locator("#token-detect").click();
+  await waitUntil(async () => (await popup.locator("#access-token").inputValue()) === "JARVIS_FIXTURE");
+  await popup.locator("#other-site").selectOption("xingchi");
+  await waitUntil(async () => (await popup.locator("#access-token").inputValue()) === "XINGCHI_FIXTURE");
+  await popup.locator("#other-site").selectOption("jarvis");
+  await waitUntil(async () => (await popup.locator("#access-token").inputValue()) === "JARVIS_FIXTURE");
+  assert.deepEqual(perksActions, []);
   assert.equal(await popup.locator("#site-enabled").isChecked(), false);
+  const tabsBeforeJarvisRefresh = await worker.evaluate(() => chrome.tabs.query({ url: "https://jarvisai.to/*" }));
+  assert.equal(tabsBeforeJarvisRefresh.length, 0);
   await popup.locator("#refresh-balance").click();
   await waitUntil(async () => (await popup.locator("#balance").textContent()) === "$10.25");
+  assert.equal((await state()).sites.jarvis.lastResult.viaToken, true);
+  assert.equal((await worker.evaluate(() => chrome.tabs.query({ url: "https://jarvisai.to/*" }))).length, 0);
   assert.deepEqual(perksActions, []);
   assert.deepEqual((await state()).sites.jarvis.completed, {});
   await popup.locator("#check-now").click();
@@ -360,16 +422,20 @@ try {
   assert.equal((await worker.evaluate(() => chrome.tabs.query({ url: "https://jarvisai.to/*" }))).length, 0);
 
   // Telegram may return only the check-in award, with the total in a later message.
-  let dashboardBalance = "$1,234.56";
-  await context.route(/^https:\/\/(?:www\.)?keyruo\.com\//, route => route.fulfill({
-    contentType: "text/html; charset=utf-8",
-    body: `<div id="app"><div class="card"><p>今日消费</p><p>$99.50</p></div></div>
-      <script>
-        if (${dashboardBalance === null}) history.replaceState(null, '', '/login');
-        else setTimeout(() => document.getElementById('app').insertAdjacentHTML('beforeend',
-          '<div class="card p-4"><div><p>余额</p><p>${dashboardBalance}</p><p>可用</p></div></div>'), 30);
-      </script>`
-  }));
+  let platformBalance = 1234.56;
+  await context.route(/^https:\/\/(?:www\.)?keyruo\.com\//, route => {
+    const path = new URL(route.request().url()).pathname;
+    assert.notEqual(path, "/dashboard");
+    if (path === "/api/v1/auth/me") {
+      assert.equal(route.request().method(), "GET");
+      assert.equal(route.request().headers().authorization, "Bearer MOCK_KEYRUO");
+      return route.fulfill(json({ code: 0, data: { id: 50, balance: platformBalance } }));
+    }
+    return route.fulfill({ contentType: "text/html", body: `<script>
+      if (${platformBalance === null}) localStorage.removeItem('auth_token');
+      else localStorage.setItem('auth_token', 'MOCK_KEYRUO');
+    </script>` });
+  });
   await context.route("https://web.telegram.org/**", route => route.fulfill({
     contentType: "text/html; charset=utf-8",
     body: `<div id="page-chats"><div id="column-center">
@@ -408,7 +474,7 @@ try {
   assert.equal(await popup.locator("#quota-records td").count(), 0, "官网余额刷新不应生成 Telegram 签到额度记录");
   assert.equal((await state()).sites.keyruo.quotaRecords.length, 0);
   assert.equal((await state()).sites.keyruo.platformBalance.quota, 617_280_000);
-  dashboardBalance = "$0.00";
+  platformBalance = 0;
   await chat.locator(".chat.active").evaluate((el, date) => {
     const reply = document.createElement("div");
     reply.className = "bubble";
@@ -425,7 +491,7 @@ try {
   assert.equal(await popup.locator("#quota-change").textContent(), "+300 积分");
   assert.equal(await popup.locator("#quota-after").textContent(), "1,250 积分");
   await chat.locator("#reply").evaluate(el => el.remove());
-  dashboardBalance = null;
+  platformBalance = null;
   await popup.locator("#refresh-balance").click();
   await waitUntil(async () => (await popup.locator("#balance").textContent()) === "请登录 KEY RUO 官网" && await popup.locator("#refresh-balance").isEnabled());
   assert.equal(await popup.locator("#status-title").textContent(), "今日已完成签到");

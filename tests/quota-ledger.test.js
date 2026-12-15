@@ -29,6 +29,20 @@ test("接口成功且前后额度相同只能显示待确认", () => {
   assert.equal(quotaEvidence(record).kind, "pending");
 });
 
+test("OpenMinds 补额回执可确认到账，余额尚未更新时不虚构补到目标值", () => {
+  const [record] = upsertQuotaRecord([], { ...base, siteId: "openminds", serverCheckedIn: true,
+    balanceBeforeQuota: 75.27 * 500000, balanceQuota: 75.27 * 500000,
+    rewardQuota: 124.73 * 500000 }, "openminds");
+  assert.equal(quotaEvidence(record).kind, "confirmed");
+  assert.equal(quotaEvidence(record).balanceChangeQuota, 0);
+  assert.equal(record.reportedRewardQuota, 124.73 * 500000);
+  const [refreshed] = upsertQuotaRecord([record], { ...base, status: "ready", posted: false,
+    balanceQuota: 200 * 500000 }, "openminds");
+  assert.equal(quotaEvidence(refreshed).kind, "increased");
+  assert.equal(quotaEvidence({ ...record, reportedRewardQuota: null }).kind, "pending");
+  assert.equal(quotaEvidence({ ...record, serverCheckedIn: false }).kind, "pending");
+});
+
 test("重复刷新更新后值，不覆盖原始前值或接口结果", () => {
   let records = upsertQuotaRecord([], { ...base, balanceQuota: 500_000 });
   records = upsertQuotaRecord(records, { ...base, posted: false, status: "ready", balanceBeforeQuota: 500_000,
