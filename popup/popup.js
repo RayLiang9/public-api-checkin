@@ -3,7 +3,8 @@ import { latestQuotaRecord } from "../lib/quota-ledger.js";
 import {
   t, setLocale, localizeSiteName, localizeSiteScheduleNote, formatResultMessage
 } from "../lib/i18n.js";
-import { describeCredit, renderQuotaSummary, renderQuotaRecords } from "./quota-view.js";
+import { describeCredit, describeCheckinReward } from "./quota-view.js";
+import { normalizeModelEndpoint } from "../lib/model-api.js";
 
 const $ = id => document.getElementById(id);
 
@@ -14,6 +15,34 @@ let saving = false;
 let refreshingBalance = false;
 let refreshingAll = false;
 let editingCredSiteId = null;
+let modelBusy = false;
+let detailTab = "overview";
+let detailSiteId = null;
+let editingModel = false;
+
+function showDetailTab(name, focus = false) {
+  detailTab = name;
+  for (const tab of document.querySelectorAll("[data-tab]")) {
+    const selected = tab.dataset.tab === name;
+    tab.setAttribute("aria-selected", String(selected));
+    tab.tabIndex = selected ? 0 : -1;
+    $(tab.getAttribute("aria-controls")).hidden = !selected;
+    if (selected && focus) tab.focus();
+  }
+}
+
+document.querySelectorAll("[data-tab]").forEach(tab => {
+  tab.addEventListener("click", () => showDetailTab(tab.dataset.tab));
+  tab.addEventListener("keydown", event => {
+    const names = ["overview", "models", "account"];
+    const index = names.indexOf(detailTab);
+    const next = { ArrowRight: (index + 1) % 3, ArrowLeft: (index + 2) % 3, Home: 0, End: 2 }[event.key];
+    if (next == null) return;
+    event.preventDefault();
+    showDetailTab(names[next], true);
+  });
+});
+$("account-help").addEventListener("click", () => showDetailTab("account", true));
 
 function statusLabel(status) {
   return t(`status.${status}`);
@@ -54,22 +83,23 @@ function evaluateSiteStatus(siteState, globalRunning) {
   const record = latestQuotaRecord(siteState, siteState.account?.id, siteState.today);
   const currency = siteState.site?.currency || "USD";
   const credit = describeCredit(record, currency);
+  const reward = describeCheckinReward(record, currency);
   const verified = credit.kind === "increased" || credit.kind === "confirmed";
   const isSiteRunning = Boolean(globalRunning && (!globalRunning.siteId || globalRunning.siteId === siteState.site.id));
   const resultToday = result?.day === siteState.today;
   const warning = resultToday && result && !["success", "already", "ready"].includes(result.status);
   const included = siteState.enabled;
 
-  const mark = isSiteRunning ? "↻" : warning ? "!" : verified ? "✓" : complete ? "?" : "·";
-  const tone = isSiteRunning ? "running" : warning ? "warning" : verified ? "success" : complete ? "warning" : "neutral";
+  const mark = isSiteRunning ? "↻" : warning ? "!" : verified || complete ? "✓" : "·";
+  const tone = isSiteRunning ? "running" : warning ? "warning" : verified || complete ? "success" : "neutral";
   const shortLabel = isSiteRunning ? t("ui.shortChecking")
     : warning ? (result.status === "login_required"
       ? t("ui.shortLoginNeeded")
       : result.status === "verification_required"
         ? t("ui.shortVerifyNeeded")
         : t("ui.shortIssue"))
+    : complete ? t("ui.shortDone")
     : verified ? t("ui.shortDone")
-    : complete ? t("ui.shortPendingVerify")
     : t("ui.shortWaiting");
   const latestBalance = result?.account?.id && result.account.id === siteState.account?.id
     ? result.balanceQuota : null;
@@ -80,10 +110,6 @@ function evaluateSiteStatus(siteState, globalRunning) {
     : siteState.site.id !== "jarvis" && record?.reportedRewardQuota != null ? formatQuotaChange(record.reportedRewardQuota, currency)
     : siteState.account?.username ? siteState.account.username
     : t("ui.notConnected");
-  const detailBalance = siteState.site.balanceOrigins
-    ? platform?.status === "ready" ? formatQuota(platform.quota)
-      : t(platform?.status === "login_required" ? "ui.platformLogin" : platform ? "ui.platformUnavailable" : "ui.refreshBalance")
-    : formatQuota(balance, currency);
   const usage = siteState.site.balanceOrigins ? platform?.dailyUsage : siteState.dailyUsage;
   const currentUsage = usage?.day === dayKey() && (siteState.site.balanceOrigins
     ? platform.status === "ready" : usage.accountId === siteState.account?.id);
@@ -91,7 +117,7 @@ function evaluateSiteStatus(siteState, globalRunning) {
   const usageTitle = t("ui.todayUsageHint") + (currentUsage && usage.checkedAt
     ? ` · ${t("ui.checkedAt", { time: formatTime(usage.checkedAt, true) })}` : "");
 
-  return { result, complete, record, credit, verified, isSiteRunning, warning, included, mark, tone, shortLabel, balanceText, detailBalance, usageText, usageTitle };
+  return { result, complete, record, credit, reward, verified, isSiteRunning, warning, included, mark, tone, shortLabel, balanceText, usageText, usageTitle };
 }
 
 async function selectSite(siteId) {
@@ -144,7 +170,7 @@ function renderSiteGrid(state) {
     button.dataset.siteId = site.id;
     button.dataset.selected = String(site.id === selectedId);
     button.setAttribute("aria-selected", String(site.id === selectedId));
-    button.setAttribute("aria-label", `${localizeSiteName(site)} · ${info.shortLabel} · ${t("ui.cardBalance")} ${info.balanceText} · ${t("ui.todayUsage")} ${info.usageText}`);
+    button.setAttribute("aria-label", `${localizeSiteName(site)} · ${info.shortLabel} · ${t("ui.cardBalance")} ${info.balanceText} · ${t("ui.todayCheckinReward")} ${info.reward.text} · ${t("ui.todayUsage")} ${info.usageText}`);
     button.title = info.shortLabel;
 
     const head = document.createElement("div");
@@ -196,7 +222,16 @@ function renderSiteGrid(state) {
     usageValue.textContent = info.usageText;
     usage.append(usageLabel, usageValue);
 
-    button.append(head, meta, usage);
+    const reward = document.createElement("div");
+    reward.className = "site-card-meta";
+    const rewardLabel = document.createElement("span");
+    rewardLabel.textContent = t("ui.cardReward");
+    const rewardValue = document.createElement("span");
+    rewardValue.className = "site-card-reward";
+    rewardValue.textContent = info.reward.text;
+    rewardValue.dataset.positive = String(info.reward.positive);
+    reward.append(rewardLabel, rewardValue);
+    button.append(head, meta, reward, usage);
     button.addEventListener("click", () => selectSite(site.id));
     grid.append(button);
   }
@@ -293,37 +328,6 @@ function renderSiteManager(state) {
   }
 }
 
-function renderHistory(history) {
-  const list = $("history");
-  list.replaceChildren();
-  $("empty-history").hidden = history.length > 0;
-  for (const result of history.slice(0, 4)) {
-    const item = document.createElement("li");
-    const ok = ["success", "already"].includes(result.status);
-    const mark = document.createElement("span");
-    mark.className = "history-mark";
-    mark.dataset.ok = String(ok);
-    mark.textContent = ok ? "✓" : "!";
-    mark.setAttribute("aria-hidden", "true");
-    const main = document.createElement("div");
-    main.className = "history-main";
-    const title = document.createElement("p");
-    title.className = "history-title";
-    const label = statusLabel(result.status);
-    title.textContent = label !== `status.${result.status}` ? label : t("ui.historyFallbackTitle");
-    const detail = document.createElement("p");
-    detail.className = "history-detail";
-    const text = formatResultMessage(result);
-    detail.textContent = result.account?.username ? `${result.account.username} · ${text}` : text;
-    main.append(title, detail);
-    const time = document.createElement("time");
-    if (Number.isFinite(result.timestamp)) time.dateTime = new Date(result.timestamp).toISOString();
-    time.textContent = formatTime(result.timestamp, true);
-    item.append(mark, main, time);
-    list.append(item);
-  }
-}
-
 function renderCredentials(siteState, busy) {
   const panel = $("credentials-panel");
   const site = siteState.site;
@@ -359,7 +363,6 @@ function renderTokenPanel(siteState, busy) {
   if (changed) {
     panel.dataset.site = site.id;
     delete panel.dataset.manual;
-    panel.open = false;
     $("access-token").value = "";
     $("token-error").hidden = true;
   }
@@ -380,8 +383,9 @@ function renderTokenPanel(siteState, busy) {
   $("token-detect").disabled = busy;
   const probe = siteState.credentialProbe;
   const usingWeb = site.tokenMode && !tokenUserId && ["bearer", "signedIn"].includes(probe?.website);
-  const showManual = usingWeb && !panel.dataset.manual && !$("access-token").value;
-  $("token-manual").hidden = !showManual;
+  const showManual = panel.dataset.manual === "true";
+  $("token-manual-panel").hidden = !showManual;
+  $("token-manual").setAttribute("aria-expanded", String(showManual));
   $("token-manual").disabled = busy;
   $("token-form").hidden = $("token-help").hidden = false;
   const balanceOnly = site.tokenMode === "balance";
@@ -391,7 +395,6 @@ function renderTokenPanel(siteState, busy) {
     ? ["login_required", "account_changed", "network_error", "server_error", "interface_changed"].includes(last?.status)
     : currentMode && ["login_required", "account_changed"].includes(last?.status);
   const identified = currentMode && (balanceOnly ? last?.status === "ready" : last?.account?.id);
-  if (failed && (changed || panel.dataset.failed !== "true")) panel.open = true;
   panel.dataset.failed = String(failed);
   $("token-status").textContent = last?.tokenFallback
     ? t(failed ? "ui.tokenFallbackFailed" : "ui.tokenFallback")
@@ -416,6 +419,99 @@ function renderTokenPanel(siteState, busy) {
   for (const input of $("token-form").elements) input.disabled = busy;
 }
 
+function modelErrorText(error) {
+  const key = ({
+    invalid_endpoint: "modelErrorInvalidEndpoint",
+    invalid_key: "modelErrorInvalidKey",
+    network_error: "modelErrorNetwork",
+    unsupported_endpoint: "modelErrorUnsupported",
+    rate_limited: "modelErrorRateLimited",
+    server_error: "modelErrorServer",
+    invalid_response: "modelErrorResponse",
+    model_config_missing: "modelErrorMissing",
+    host_permission_required: "modelErrorPermission",
+    host_permission_denied: "modelPermissionDenied",
+    model_site_tab_required: "modelErrorSiteTab",
+    model_key_not_found: "modelErrorKeyNotFound",
+    model_config_not_verified: "modelErrorNotVerified",
+    model_discovery_expired: "modelErrorDiscoveryExpired"
+  })[error?.message] ?? "modelErrorGeneric";
+  return t(`ui.${key}`);
+}
+
+function renderModels(siteState, busy) {
+  const panel = $("model-panel");
+  const modelApi = siteState.modelApi ?? {};
+  const changed = panel.dataset.site !== siteState.site.id;
+  if (changed) {
+    editingModel = false;
+    panel.dataset.site = siteState.site.id;
+    $("model-endpoint").value = modelApi.endpoint ?? "";
+    $("model-key").value = "";
+    $("model-choice").hidden = true;
+    $("model-feedback").hidden = true;
+    $("model-search").value = "";
+  } else if (panel.dataset.savedEndpoint !== (modelApi.endpoint ?? "")) {
+    $("model-endpoint").value = modelApi.endpoint ?? "";
+  }
+  panel.dataset.savedEndpoint = modelApi.endpoint ?? "";
+  const models = Array.isArray(modelApi.catalog?.models) ? modelApi.catalog.models : [];
+  const editing = !modelApi.configured || editingModel;
+  $("model-editor").hidden = !editing;
+  $("model-saved-summary").hidden = editing;
+  $("model-saved-endpoint").textContent = modelApi.endpoint ?? "";
+  $("model-config-status").textContent = t(modelApi.configured ? "ui.modelsVerified" : "ui.credNotSet");
+  $("model-config-status").dataset.configured = String(Boolean(modelApi.configured));
+  $("model-hint").textContent = modelApi.configured ? t("ui.modelsConfigured") : t("ui.modelsHint");
+  $("model-hint").hidden = Boolean(modelApi.configured) && !editing;
+  $("model-key").placeholder = t(modelApi.configured ? "ui.modelsKeySavedPlaceholder" : "ui.modelsKeyPlaceholder");
+  $("model-clear").hidden = !modelApi.configured;
+  $("model-cancel").hidden = !modelApi.configured;
+  $("model-discover").disabled = busy || modelBusy;
+  $("model-refresh").disabled = busy || modelBusy || !modelApi.configured;
+  $("model-save").disabled = busy || modelBusy;
+  $("model-clear").disabled = busy || modelBusy;
+  $("model-endpoint").disabled = busy || modelBusy;
+  $("model-key").disabled = busy || modelBusy;
+  $("model-choice").disabled = busy || modelBusy;
+  $("model-copy-endpoint").disabled = busy || modelBusy;
+  $("model-copy-key").disabled = busy || modelBusy;
+  for (const id of ["model-edit", "model-cancel", "model-copy-saved-endpoint", "model-copy-saved-key"]) $(id).disabled = busy || modelBusy;
+  renderModelList(models);
+}
+
+function renderModelList(models = currentState?.sites[currentState.selectedSiteId]?.modelApi?.catalog?.models ?? []) {
+  const query = $("model-search").value.trim().toLowerCase();
+  const filtered = models.filter(model => model.toLowerCase().includes(query));
+  $("model-count").textContent = query ? `${filtered.length} / ${models.length}` : String(models.length);
+  $("model-search").hidden = !models.length;
+  $("model-empty").hidden = filtered.length > 0;
+  $("model-empty").textContent = t(query && models.length ? "ui.modelsNoMatch" : "ui.modelsNoCatalog");
+  const list = $("model-list");
+  list.replaceChildren();
+  for (const model of filtered) {
+    const item = document.createElement("li");
+    item.textContent = model;
+    list.append(item);
+  }
+}
+
+$("model-search").addEventListener("input", () => renderModelList());
+$("model-edit").addEventListener("click", () => {
+  editingModel = true;
+  render(currentState);
+  $("model-endpoint").focus();
+});
+$("model-cancel").addEventListener("click", () => {
+  editingModel = false;
+  $("model-key").value = "";
+  $("model-endpoint").value = currentState.sites[currentState.selectedSiteId].modelApi.endpoint;
+  $("model-choice").hidden = true;
+  setModelFeedback("");
+  render(currentState);
+  $("model-edit").focus();
+});
+
 function render(state) {
   if (!state.sites[state.selectedSiteId]?.enabled) {
     const firstEnabled = normalizeSettings(state.settings).siteOrder.find(siteId => state.sites[siteId].enabled);
@@ -432,23 +528,32 @@ function render(state) {
   const selectedId = state.selectedSiteId || DEFAULT_SITE_ID;
   const siteState = state.sites[selectedId] ?? state.sites[DEFAULT_SITE_ID];
   const site = siteState.site;
+  if (detailSiteId !== site.id) {
+    detailSiteId = site.id;
+    showDetailTab("overview");
+    editingCredSiteId = null;
+    $("cred-username").value = "";
+    $("cred-password").value = "";
+  }
+  $("detail-site-name").textContent = localizeSiteName(site);
+  $("detail-site-host").textContent = site.balanceOrigins?.length ? new URL(site.balanceOrigins[0]).hostname : site.host;
   const siteName = localizeSiteName(site);
   const scheduleNote = localizeSiteScheduleNote(site);
   const info = evaluateSiteStatus(siteState, state.running);
-  const { result, complete, record, credit, verified, warning, included } = info;
+  const { result, complete, credit, verified, warning, included } = info;
   const anyRunning = requesting || requestingAll || refreshingBalance || refreshingAll || Boolean(state.running);
   const currentRunning = requesting || refreshingBalance || info.isSiteRunning;
 
   const panel = $("status-panel");
-  panel.dataset.status = currentRunning ? "running" : warning ? "warning" : verified ? "success" : complete ? "warning" : "pending";
+  panel.dataset.status = currentRunning ? "running" : warning ? "warning" : verified || complete ? "success" : "pending";
   panel.setAttribute("aria-busy", String(currentRunning));
-  $("status-mark").textContent = currentRunning ? "↻" : warning ? "!" : verified ? "✓" : complete ? "?" : "·";
+  $("status-mark").textContent = currentRunning ? "↻" : warning ? "!" : verified || complete ? "✓" : "·";
   $("status-title").textContent = currentRunning
     ? (refreshingBalance || state.running?.operation === "probe"
       ? t("ui.probingTitle", { site: siteName })
       : t("ui.checkingSiteTitle", { site: siteName }))
     : warning ? (statusLabel(result.status) !== `status.${result.status}` ? statusLabel(result.status) : statusLabel("failure"))
-    : complete ? credit.title
+    : complete ? t("ui.todayCheckedIn")
     : !included ? t("ui.sitePausedTitle", { site: siteName })
     : t("ui.waitingCycleTitle");
 
@@ -460,40 +565,16 @@ function render(state) {
     : siteState.tokenUserId && site.tokenMode === "checkin" ? t("ui.tokenActive", { id: siteState.tokenUserId })
     : !included ? t("ui.sitePausedMessage")
       : t("ui.firstUseMessage", { host: site.host, note: scheduleNote });
-
-  const currency = site.currency || "USD";
-  $("site-host").textContent = `${siteName} (${site.host})`;
-  $("account").textContent = siteState.account?.username || t("ui.waitingAccount");
-  const platform = siteState.platformBalance;
-  const link = $("platform-link");
-  link.hidden = !site.balanceOrigins;
-  if (site.balanceOrigins) {
-    const origin = site.balanceOrigins.includes(platform?.origin) ? platform.origin : site.balanceOrigins[0];
-    link.href = `${origin}/dashboard`;
-    link.textContent = `${new URL(origin).hostname} ↗`;
-  }
-  $("balance-label").textContent = t(site.balanceOrigins ? "ui.platformBalance" : "ui.labelLatestBalance");
-  $("balance").textContent = info.detailBalance;
-  $("today-usage").textContent = info.usageText;
-  $("today-usage").title = info.usageTitle;
-  $("quota-comparison").dataset.points = String(currency === "POINTS");
-  $("after-label").textContent = t(currency === "POINTS" ? "ui.botPoints" : "ui.labelAfter");
-  $("change-label").textContent = t(currency === "POINTS" ? "ui.labelReward" : "ui.labelChange");
-  $("change-column").textContent = t(currency === "POINTS" ? "ui.labelReward" : "ui.colChange");
-
-  renderQuotaSummary(record, {
-    before: $("quota-before"),
-    after: $("quota-after"),
-    change: $("quota-change"),
-    checked: $("quota-checked"),
-    note: $("balance-note")
-  }, currency);
-  if (site.balanceOrigins && platform?.checkedAt) {
-    $("quota-checked").textContent = t("ui.checkedAt", { time: formatTime(platform.checkedAt, true) });
-  }
+  $("status-message").hidden = Boolean(complete && !warning && !currentRunning);
+  const account = site.balanceOrigins
+    ? siteState.platformBalance?.status === "ready" ? siteState.platformBalance.account : null
+    : siteState.account;
+  $("account").textContent = account?.username || (account?.id ? `${siteName} #${account.id}`
+    : t(site.balanceOrigins && siteState.platformBalance?.status === "login_required" ? "ui.platformLogin" : "ui.waitingAccount"));
 
   renderCredentials(siteState, saving || anyRunning || !siteState.enabled);
   renderTokenPanel(siteState, saving || anyRunning || !siteState.enabled);
+  renderModels(siteState, saving || anyRunning || !siteState.enabled);
   $("check-all").disabled = saving || anyRunning || !SITES.some(site => state.sites[site.id].enabled);
   const checkAllLabel = requestingAll || (state.running && !state.running.siteId && state.running.operation !== "probe")
     ? t("ui.runningAll")
@@ -509,14 +590,139 @@ function render(state) {
   $("refresh-balance").disabled = saving || anyRunning || !siteState.enabled;
   $("check-now").disabled = saving || anyRunning || !siteState.enabled;
   $("open-console").disabled = !siteState.enabled;
-  if (currentRunning) $("check-label").textContent = t("ui.checkingEllipsis");
+  $("check-label").textContent = t(currentRunning ? "ui.checkingEllipsis" : complete ? "ui.verifyStatus" : "ui.checkInNow");
+  $("account-help").hidden = !(result?.status === "login_required" || result?.status === "account_changed" || site.requiresCredentials && !siteState.credentials?.configured);
 
-  $("ledger-site-label").textContent = t("ui.ledgerSiteCount", { site: siteName });
 
-  renderHistory(siteState.history);
-  renderQuotaRecords(siteState.quotaRecords, siteState.account?.id, $("quota-records"), $("empty-ledger"), currency);
-  $("empty-ledger").nextElementSibling.hidden = !$("empty-ledger").hidden;
 }
+
+function setModelFeedback(message, error = false) {
+  const element = $("model-feedback");
+  element.textContent = message;
+  element.dataset.error = String(error);
+  element.hidden = !message;
+}
+
+async function copyModelValue(field, saved = false) {
+  if (!currentState || modelBusy) return;
+  const siteId = currentState.selectedSiteId;
+  let value = saved ? (field === "endpoint" ? currentState.sites[siteId].modelApi.endpoint : "")
+    : $(field === "key" ? "model-key" : "model-endpoint").value.trim();
+  try {
+    // Read saved secrets only on explicit copy; never put them in the public snapshot.
+    if (field === "key" && !value) value = (await send("GET_MODEL_API_KEY", { siteId })).key;
+    if (currentState.selectedSiteId !== siteId) return;
+    if (!value) {
+      setModelFeedback(t("ui.modelsCopyEmpty"), true);
+      return;
+    }
+    await navigator.clipboard.writeText(value);
+    if (currentState.selectedSiteId === siteId) setModelFeedback(t("ui.modelsCopied"));
+  } catch {
+    if (currentState.selectedSiteId === siteId) setModelFeedback(t("ui.modelsCopyFailed"), true);
+  }
+}
+
+$("model-copy-endpoint").addEventListener("click", () => void copyModelValue("endpoint"));
+$("model-copy-key").addEventListener("click", () => void copyModelValue("key"));
+$("model-copy-saved-endpoint").addEventListener("click", () => void copyModelValue("endpoint", true));
+$("model-copy-saved-key").addEventListener("click", () => void copyModelValue("key", true));
+
+async function runModelRequest(type, extra = {}) {
+  if (!currentState || modelBusy) return;
+  const siteId = currentState.selectedSiteId;
+  if (type === "DISCOVER_MODEL_API") $("model-choice").hidden = true;
+  modelBusy = true;
+  setModelFeedback(t(type === "DISCOVER_MODEL_API" ? "ui.modelsDetecting" : "ui.modelsLoading"));
+  render(currentState);
+  try {
+    const result = await send(type, { siteId, ...extra });
+    if (currentState.selectedSiteId !== siteId) return;
+    if (type === "DISCOVER_MODEL_API" && result.choices) {
+      const select = $("model-choice");
+      select.replaceChildren(new Option(t("ui.modelsChooseKey"), ""));
+      for (const choice of result.choices) select.append(new Option(choice.name, choice.id));
+      select.hidden = false;
+      setModelFeedback(t("ui.modelsChooseKey"));
+      currentState = await send("GET_STATE");
+      if (currentState) {
+        render(currentState);
+        $("model-endpoint").value = result.endpoint ?? "";
+        $("model-choice").hidden = false;
+      }
+    } else if (type === "DISCOVER_MODEL_API" && result.detected) {
+      setModelFeedback(t(result.configured ? "ui.modelsDetected" : "ui.modelsDetectedDraft"));
+    }
+    else if (result?.models) setModelFeedback(result.models.length ? t("ui.modelLoaded", { count: result.models.length }) : t("ui.modelEmpty"));
+    currentState = await send("GET_STATE");
+    if (currentState.selectedSiteId === siteId && type === "DISCOVER_MODEL_API" && result.detected) {
+      render(currentState);
+      $("model-endpoint").value = result.endpoint ?? "";
+      $("model-key").value = result.key ?? "";
+      $("model-choice").hidden = true;
+      editingModel = !result.configured;
+    }
+  } catch (error) {
+    setModelFeedback(modelErrorText(error), true);
+    try { currentState = await send("GET_STATE"); } catch { /* Keep the current snapshot. */ }
+  } finally {
+    modelBusy = false;
+    if (currentState) render(currentState);
+  }
+}
+
+$("model-discover").addEventListener("click", () => void runModelRequest("DISCOVER_MODEL_API"));
+$("model-choice").addEventListener("change", () => {
+  const choiceId = $("model-choice").value;
+  if (choiceId) void runModelRequest("DISCOVER_MODEL_API", { choiceId });
+});
+$("model-refresh").addEventListener("click", () => void runModelRequest("GET_MODELS"));
+
+$("model-form").addEventListener("submit", event => {
+  event.preventDefault();
+  if (!currentState || modelBusy) return;
+  const siteId = currentState.selectedSiteId;
+  const endpoint = $("model-endpoint").value.trim();
+  const key = $("model-key").value;
+  let pattern;
+  try { pattern = `${new URL(normalizeModelEndpoint(endpoint)).origin}/*`; }
+  catch (error) { setModelFeedback(modelErrorText(error), true); return; }
+  // Invoke the permission prompt directly within the user gesture. The key stays in the popup-to-worker message only.
+  modelBusy = true;
+  setModelFeedback(t("ui.modelsValidating"));
+  render(currentState);
+  void chrome.permissions.request({ origins: [pattern] }).then(async granted => {
+    if (!granted) throw new Error("host_permission_denied");
+    const saved = await send("SAVE_MODEL_API", { siteId, config: { endpoint, key } });
+    if (currentState.selectedSiteId !== siteId) return;
+    editingModel = false;
+    $("model-key").value = "";
+    setModelFeedback(saved.models.length ? t("ui.modelLoaded", { count: saved.models.length }) : t("ui.modelEmpty"));
+    currentState = await send("GET_STATE");
+  }).catch(async error => {
+    setModelFeedback(modelErrorText(error), true);
+    try { currentState = await send("GET_STATE"); } catch { /* Keep the current snapshot. */ }
+  }).finally(() => {
+    modelBusy = false;
+    if (currentState) render(currentState);
+  });
+});
+
+$("model-clear").addEventListener("click", async () => {
+  if (!currentState || modelBusy) return;
+  modelBusy = true;
+  setModelFeedback("");
+  render(currentState);
+  try {
+    currentState = await send("CLEAR_MODEL_API", { siteId: currentState.selectedSiteId });
+    $("model-key").value = "";
+    $("model-endpoint").value = "";
+  } catch (error) { setModelFeedback(modelErrorText(error), true); }
+  finally {
+    modelBusy = false;
+    if (currentState) render(currentState);
+  }
+});
 
 async function refresh() {
   try { render(await send("GET_STATE")); } catch (error) { feedback(error.message, true); }
@@ -531,10 +737,9 @@ $("check-now").addEventListener("click", async () => {
   feedback("");
   render(currentState);
   try {
-    currentState = await send("CHECK_NOW", {
-      siteId,
-      force: Boolean(record && !["increased", "confirmed"].includes(describeCredit(record).kind))
-    });
+    const complete = siteState.account?.id && siteState.completed?.[siteState.account.id] === siteState.today;
+    currentState = await send("CHECK_NOW", { siteId,
+      force: !complete && Boolean(record && !["increased", "confirmed"].includes(describeCredit(record).kind)) });
   } catch (error) { feedback(error.message, true); }
   finally {
     requesting = false;
@@ -630,7 +835,7 @@ async function updateAccessToken(clear) {
   try {
     currentState = await (clear ? send("CLEAR_ACCESS_TOKEN", { siteId }) : send("SAVE_ACCESS_TOKEN", { siteId, token }));
     if (!clear && currentState.selectedSiteId === siteId) $("access-token").value = token.trim().replace(/^Bearer +/i, "");
-    if (currentState.selectedSiteId === siteId) $("token-panel").open = false;
+    if (currentState.selectedSiteId === siteId) delete $("token-panel").dataset.manual;
   } catch (error) {
     if (currentState.selectedSiteId === siteId) {
       try { currentState = await send("GET_STATE"); } catch { /* Keep the current view if the worker is restarting. */ }
@@ -649,9 +854,10 @@ $("token-form").addEventListener("submit", event => {
 });
 $("token-clear").addEventListener("click", () => void updateAccessToken(true));
 $("token-manual").addEventListener("click", () => {
-  $("token-panel").dataset.manual = "true";
+  const panel = $("token-panel");
+  panel.dataset.manual = String(panel.dataset.manual !== "true");
   render(currentState);
-  $("access-token").focus();
+  if (panel.dataset.manual === "true") $("access-token").focus();
 });
 $("token-detect").addEventListener("click", async () => {
   const siteId = currentState?.selectedSiteId;
@@ -668,7 +874,6 @@ $("token-detect").addEventListener("click", async () => {
     delete detected.detectedCredential;
     currentState = detected;
     if (detectedToken && currentState.sites[siteId]?.tokenUserId) {
-      $("token-panel").dataset.manual = "true";
       $("access-token").value = detectedToken;
     }
   } catch (error) {

@@ -141,7 +141,9 @@ try {
     const wasEnabled = (await state()).settings.siteEnabled[siteId];
     await setSiteEnabled(siteId, true);
     await popup.locator(`.site-card[data-site-id="${siteId}"]`).click();
-    await waitUntil(async () => (await popup.locator("#site-host").textContent()).includes(SITES.find(site => site.id === siteId).host));
+    const site = SITES.find(site => site.id === siteId);
+    const displayHost = site.balanceOrigins?.length ? new URL(site.balanceOrigins[0]).hostname : site.host;
+    await waitUntil(async () => (await popup.locator("#detail-site-host").textContent()) === displayHost);
     if (temporarySiteId && temporarySiteId !== siteId) await setSiteEnabled(temporarySiteId, false);
     temporarySiteId = wasEnabled ? null : siteId;
   };
@@ -159,10 +161,10 @@ try {
   assert.equal(signInRequests, 0);
   assert.equal(await popup.locator("#locale-select").inputValue(), "zh-CN");
   assert.equal(await popup.locator("html").getAttribute("lang"), "zh-CN");
-  assert.equal((await popup.locator("#check-label").textContent()).trim(), "签到或核对");
+  assert.equal((await popup.locator("#check-label").textContent()).trim(), "立即签到");
   await popup.screenshot({ path: resolve(artifacts, "popup-empty.png"), fullPage: true });
 
-  for (const [locale, text, single] of [["zh-TW", "全部簽到", "簽到或核對"], ["en", "Check all", "Check in or verify"], ["zh-CN", "全部签到", "签到或核对"]]) {
+  for (const [locale, text, single] of [["zh-TW", "全部簽到", "立即簽到"], ["en", "Check all", "Check in"], ["zh-CN", "全部签到", "立即签到"]]) {
     await popup.locator("#locale-select").selectOption(locale);
     await waitUntil(async () => await popup.locator("html").getAttribute("lang") === locale);
     assert.equal(await popup.locator("#check-all").getAttribute("aria-label"), text);
@@ -200,7 +202,7 @@ try {
   await popup.locator('.site-card[data-site-id="xingchi"]').waitFor();
   assert.equal(await popup.locator('.site-card[data-site-id="xingchi"]').count(), 1);
   assert.equal(signInRequests, 0);
-  await waitUntil(async () => (await popup.locator("#site-host").textContent()).includes("xingchiapi.com"));
+  await waitUntil(async () => (await popup.locator("#detail-site-host").textContent()).includes("xingchiapi.com"));
   await popup.screenshot({ path: resolve(artifacts, "popup-site-manager.png"), fullPage: true });
   await setSiteEnabled("xingchi", false);
   await waitUntil(async () => (await state()).settings.siteEnabled.xingchi === false);
@@ -221,6 +223,50 @@ try {
   assert.equal(await popup.locator(".site-card").count(), 1);
   assert.equal(await popup.locator("#site-details").isVisible(), true);
   assert.equal(await popup.locator('.site-card[data-selected="true"]').getAttribute("data-site-id"), "anyrouter");
+  await worker.evaluate(async () => chrome.storage.local.set({
+    "modelApiCredential:anyrouter": { endpoint: "https://models.example/v1", key: "MODEL_FIXTURE_SECRET" },
+    "modelApiCatalog:anyrouter": { endpoint: "https://models.example/v1", models: ["alpha-chat", "beta-code"] }
+  }));
+  await popup.reload();
+  await waitUntil(() => popup.locator("#check-all").isEnabled());
+  await popup.locator("#tab-models").click();
+  assert.equal(await popup.locator("#model-editor").isVisible(), false);
+  assert.equal(await popup.locator("#model-saved-endpoint").textContent(), "https://models.example/v1");
+  assert.equal(await popup.locator("#model-copy-saved-key").isVisible(), true);
+  await popup.screenshot({ path: resolve(artifacts, "popup-model-api.png"), fullPage: true });
+  await popup.evaluate(() => {
+    window.copiedModelValues = [];
+    navigator.clipboard.writeText = async value => { window.copiedModelValues.push(value); };
+  });
+  await popup.locator("#model-copy-saved-endpoint").click();
+  await popup.locator("#model-copy-saved-key").click();
+  await waitUntil(async () => (await popup.evaluate(() => window.copiedModelValues.length)) === 2);
+  assert.deepEqual(await popup.evaluate(() => window.copiedModelValues), ["https://models.example/v1", "MODEL_FIXTURE_SECRET"]);
+  assert.equal(await popup.locator("#model-key").inputValue(), "");
+  assert.equal(await popup.locator("#model-list li").count(), 2);
+  await popup.locator("#model-search").fill("beta");
+  assert.deepEqual(await popup.locator("#model-list li").allTextContents(), ["beta-code"]);
+  await popup.locator("#model-search").fill("missing");
+  assert.equal(await popup.locator("#model-empty").isVisible(), true);
+  await popup.locator("#model-edit").click();
+  assert.equal(await popup.locator("#model-editor").isVisible(), true);
+  await popup.locator("#model-copy-key").click();
+  await waitUntil(async () => (await popup.evaluate(() => window.copiedModelValues.length)) === 3);
+  assert.equal(await popup.evaluate(() => window.copiedModelValues[2]), "MODEL_FIXTURE_SECRET");
+  await popup.locator("#model-endpoint").fill("https://unsaved.example/v1");
+  await popup.locator("#model-cancel").click();
+  assert.equal(await popup.locator("#model-endpoint").inputValue(), "https://models.example/v1");
+  assert.equal(await popup.locator("#model-editor").isVisible(), false);
+  await popup.locator("#tab-account").click();
+  await popup.keyboard.press("ArrowRight");
+  assert.equal(await popup.locator("#tab-overview").getAttribute("aria-selected"), "true");
+  await worker.evaluate(async () => chrome.storage.local.remove(["modelApiCredential:anyrouter", "modelApiCatalog:anyrouter"]));
+  await popup.reload();
+  await waitUntil(() => popup.locator("#check-all").isEnabled());
+  await popup.locator("#tab-models").click();
+  assert.equal(await popup.locator("#model-editor").isVisible(), true);
+  assert.equal(await popup.locator("#model-saved-summary").isVisible(), false);
+  await popup.locator("#tab-overview").click();
   const profilePage = await context.newPage();
   profilePage.on("pageerror", error => errors.push(error.message));
   await profilePage.goto("https://anyrouter.top/profile");
@@ -229,15 +275,12 @@ try {
   const beforeManual = signInRequests;
   await popup.bringToFront();
   await popup.locator("#check-all").click();
-  await waitUntil(async () => (await popup.locator("#status-title").textContent()) === "今日额度已增加");
+  await waitUntil(async () => (await popup.locator("#status-title").textContent()) === "今日已签到");
   assert.equal(signInRequests, beforeManual + 1);
   assert.equal((await state()).completed["101"], dayKey());
-  assert.equal(await popup.locator("#check-label").textContent(), "签到或核对");
-  assert.equal(await popup.locator("#balance").textContent(), "$26.00");
-  assert.equal(await popup.locator("#quota-before").textContent(), "$1.00");
-  assert.equal(await popup.locator("#quota-after").textContent(), "$26.00");
-  assert.equal(await popup.locator("#quota-change").textContent(), "+$25.00");
-  assert.equal(await popup.locator("#quota-records tr").count(), 1);
+  assert.equal(await popup.locator("#check-label").textContent(), "核对状态");
+  assert.equal(await popup.locator('.site-card[data-site-id="anyrouter"] .site-card-balance').textContent(), "$26.00");
+  assert.equal(await popup.locator('.site-card[data-site-id="anyrouter"] .site-card-reward').textContent(), "+$25.00");
   assert.equal(profilePage.isClosed(), false);
   await popup.screenshot({ path: resolve(artifacts, "popup-success.png"), fullPage: true });
 
@@ -248,7 +291,7 @@ try {
   await waitUntil(() => popup.locator("#refresh-all").isEnabled());
   await popup.locator("#refresh-all").click();
   await waitUntil(async () => (await popup.locator(".site-card-usage").textContent()) === "$1.25");
-  assert.equal(await popup.locator("#today-usage").textContent(), "$1.25");
+  assert.equal(await popup.locator('.site-card[data-site-id="anyrouter"] .site-card-usage').textContent(), "$1.25");
   assert.equal(await popup.locator(".site-card-state").count(), 0);
   assert.equal(signInRequests, beforeManual + 1);
   assert.equal((await state()).completed["101"], dayKey());
@@ -282,23 +325,25 @@ try {
   assert.equal(signInRequests, beforeTemporary + 1);
   await popup.screenshot({ path: resolve(artifacts, "popup-login.png"), fullPage: true });
 
-  await popup.locator("#access-token").waitFor();
+  await popup.locator("#account-help").click();
   await popup.locator("#token-detect").click();
   await waitUntil(async () => (await popup.locator("#probe-result").textContent()).includes("需要登录"));
+  await popup.locator("#token-manual").click();
   await popup.locator("#access-token").fill("MANUAL_MOCK");
   await popup.locator("#token-save").click();
   await waitUntil(async () => (await popup.locator("#token-status").textContent()).includes("#101"));
   assert.equal(await popup.locator("#access-token").inputValue(), "MANUAL_MOCK");
   assert.equal(signInRequests, beforeTemporary + 1);
   assert.doesNotMatch(JSON.stringify(await state()), /MANUAL_MOCK/);
-  await popup.locator("#token-panel summary").click();
   await popup.locator("#token-detect").click();
   await waitUntil(async () => (await popup.locator("#probe-result").textContent()).includes("已保存的 Access Token 可用"));
   assert.equal(signInRequests, beforeTemporary + 1);
+  await popup.locator("#token-manual").click();
   await popup.locator("#token-clear").click();
   await waitUntil(async () => (await popup.locator("#token-status").textContent()) === "自动识别登录状态");
 
   mode = "challenge";
+  await popup.locator("#tab-overview").click();
   await resetAnyRouter();
   const beforeChallenge = signInRequests;
   await popup.locator("#check-now").click();
@@ -313,22 +358,24 @@ try {
     tabStops.push(await popup.evaluate(() => document.activeElement.id));
     await popup.keyboard.press("Tab");
   }
-  assert.deepEqual(tabStops, ["check-now", "open-console", ""]);
+  assert.deepEqual(tabStops, ["check-now", "open-console", "link-source"]);
 
   mode = "pending";
   checkedInServer = false;
   await resetAnyRouter({ quotaRecords: [], history: [] });
   await popup.locator("#check-now").click();
-  await waitUntil(async () => (await popup.locator("#status-title").textContent()) === "额度到账待确认");
-  assert.equal(await popup.locator("#check-label").textContent(), "签到或核对");
-  assert.equal(await popup.locator("#quota-change").textContent(), "$0.00");
+  await waitUntil(async () => (await popup.locator("#status-title").textContent()) === "今日已签到");
+  assert.equal(await popup.locator("#check-label").textContent(), "核对状态");
+  const pendingRecord = (await state()).quotaRecords[0];
+  assert.equal(pendingRecord.beforeQuota, pendingRecord.afterQuota);
   await popup.screenshot({ path: resolve(artifacts, "popup-pending.png"), fullPage: true });
   quota += 12_500_000;
   const beforeProbe = signInRequests;
   await popup.locator("#refresh-balance").click();
-  await waitUntil(async () => (await popup.locator("#status-title").textContent()) === "今日额度已增加");
+  await waitUntil(async () => (await state()).quotaRecords[0].afterQuota === quota
+    && await popup.locator("#refresh-balance").isEnabled());
+  assert.equal(await popup.locator("#status-title").textContent(), "今日已签到");
   assert.equal(signInRequests, beforeProbe);
-  assert.equal(await popup.locator("#quota-change").textContent(), "+$25.00");
 
   // Also verify pre-existing website check-in (e.g. user checked in on /profile before plugin ran today)
   mode = "success";
@@ -336,7 +383,7 @@ try {
   await resetAnyRouter({ quotaRecords: [], history: [] });
   const beforeAlreadyOnWeb = signInRequests;
   await popup.locator("#check-now").click();
-  await waitUntil(async () => (await popup.locator("#status-title").textContent()) === "今日已完成签到");
+  await waitUntil(async () => (await popup.locator("#status-title").textContent()) === "今日已签到");
   assert.equal(signInRequests, beforeAlreadyOnWeb);
 
   const claims = [];
@@ -357,8 +404,8 @@ try {
     return route.fulfill({ contentType: "text/html", body: `<div id="app"></div><script>localStorage.setItem('auth_token', '${xingchiExpired ? "XINGCHI_RENEWED" : "XINGCHI_FIXTURE"}')</script>` });
   });
   await chooseSite("xingchi");
-  await waitUntil(async () => (await popup.locator("#site-host").textContent()).includes("xingchiapi.com"));
-  await popup.locator("#token-panel summary").click();
+  await waitUntil(async () => (await popup.locator("#detail-site-host").textContent()).includes("xingchiapi.com"));
+  await popup.locator("#tab-account").click();
   await popup.locator("#token-detect").click();
   await waitUntil(async () => (await popup.locator("#access-token").inputValue()) === "XINGCHI_FIXTURE");
   const xingchiSession = await worker.evaluate(async () => chrome.storage.local.get("accountToken:xingchi"));
@@ -366,8 +413,9 @@ try {
   await popup.reload();
   await waitUntil(async () => (await popup.locator("#access-token").inputValue()) === "XINGCHI_FIXTURE");
   assert.match(await popup.locator("#token-status").textContent(), /#107/);
+  await popup.locator("#tab-overview").click();
   await popup.locator("#refresh-balance").click();
-  await waitUntil(async () => (await popup.locator("#balance").textContent()) === "$3.75");
+  await waitUntil(async () => (await popup.locator('.site-card[data-site-id="xingchi"] .site-card-balance').textContent()) === "$3.75");
   await waitUntil(() => popup.locator("#refresh-balance").isEnabled());
   xingchiExpired = true;
   await popup.locator("#refresh-balance").click();
@@ -384,7 +432,9 @@ try {
   await context.route("https://openminds.one/**", route => {
     const { pathname } = new URL(route.request().url());
     if (pathname === "/custom/claim") return route.fulfill({ contentType: "text/html",
-      body: `<div id="app"><iframe class="custom-embed-frame" src="/claim/?user_id=${openMindsUser}"></iframe></div>` });
+      body: `<script>localStorage.setItem('auth_user', JSON.stringify(${JSON.stringify({ id: openMindsUser,
+        ...(openMindsUser === 301 ? { username: "openminds_alice" } : { username: "", email: "openminds_bob@example.com" }) })}));</script>
+        <div id="app"><iframe class="custom-embed-frame" src="/claim/?user_id=${openMindsUser}"></iframe></div>` });
     if (pathname === "/claim/") return route.fulfill({ contentType: "text/html; charset=utf-8", body: `
       <div id="bal"><div class="lg"><s class="c-d"></s><b id="daily">$7.25</b><s class="c-p"></s><b>$2.00</b></div></div>
       <div id="avail">可领 $12.75</div><div id="m1"></div>
@@ -416,27 +466,27 @@ try {
   await chooseSite("openminds");
   await waitUntil(async () => (await popup.locator("#status-title").textContent()) === "等待本轮签到");
   const probeWebsite = async () => {
-    await popup.locator("#token-panel summary").click();
-    assert.equal(await popup.locator("#access-token").isVisible(), true);
+    await popup.locator("#tab-account").click();
+    assert.equal(await popup.locator("#access-token").isVisible(), false);
     await popup.locator("#token-detect").click();
     await waitUntil(async () => (await popup.locator("#probe-result").textContent()).includes("已识别网页登录"));
+    await popup.locator("#tab-overview").click();
   };
   await probeWebsite();
   assert.deepEqual((await state()).sites.openminds.completed, {});
   assert.deepEqual(claims, []);
   assert.equal((await state()).settings.siteEnabled.openminds, true);
   await popup.locator("#refresh-balance").click();
-  await waitUntil(async () => (await popup.locator("#status-title").textContent()) === "今日已完成签到");
-  assert.equal(await popup.locator("#account").textContent(), "OpenMinds #301");
-  assert.equal(await popup.locator("#balance").textContent(), "$9.25");
+  await waitUntil(async () => (await popup.locator("#status-title").textContent()) === "今日已签到");
+  assert.equal(await popup.locator("#account").textContent(), "openminds_alice");
   assert.equal((await state()).sites.openminds.completed["301"], dayKey());
   assert.deepEqual(claims, []);
   openMindsUser = 302;
   await popup.locator("#refresh-balance").click();
-  await waitUntil(async () => (await popup.locator("#account").textContent()) === "OpenMinds #302");
+  await waitUntil(async () => (await popup.locator("#account").textContent()) === "openminds_bob@example.com");
   assert.deepEqual(claims, []);
   await popup.locator("#check-now").click();
-  await waitUntil(async () => (await popup.locator("#quota-change").textContent()) === "+$12.75");
+  await waitUntil(async () => (await popup.locator('.site-card[data-site-id="openminds"] .site-card-reward').textContent()) === "+$12.75");
   assert.deepEqual(claims, ["/daily"]);
   assert.equal((await state()).sites.openminds.completed["302"], dayKey());
   // A freshly opened fixture still offers the same claim. The local record must prevent a second click.
@@ -482,9 +532,9 @@ try {
     return route.fulfill({ body: "" });
   });
   await chooseSite("jarvis");
-  await waitUntil(async () => (await popup.locator("#site-host").textContent()) === "贾维斯公益站 (jarvisai.to)");
-  await popup.locator("#token-panel summary").click();
-  assert.equal(await popup.locator("#access-token").isVisible(), true);
+  await waitUntil(async () => (await popup.locator("#detail-site-host").textContent()) === "jarvisai.to");
+  await popup.locator("#tab-account").click();
+  assert.equal(await popup.locator("#access-token").isVisible(), false);
   await popup.locator("#token-detect").click();
   await waitUntil(async () => (await popup.locator("#access-token").inputValue()) === "JARVIS_FIXTURE");
   await chooseSite("xingchi");
@@ -495,10 +545,11 @@ try {
   assert.equal(await popup.locator('#site-manager-list input[data-site-id="jarvis"]').isChecked(), true);
   const tabsBeforeJarvisRefresh = await worker.evaluate(() => chrome.tabs.query({ url: "https://jarvisai.to/*" }));
   assert.equal(tabsBeforeJarvisRefresh.length, 0);
+  await popup.locator("#tab-overview").click();
   await popup.locator("#refresh-balance").click();
-  await waitUntil(async () => (await popup.locator("#balance").textContent()) === "$10.25");
+  await waitUntil(async () => (await popup.locator('.site-card[data-site-id="jarvis"] .site-card-balance').textContent()) === "$10.25");
   assert.equal((await state()).sites.jarvis.lastResult.viaToken, true);
-  await waitUntil(async () => (await popup.locator("#today-usage").textContent()) === "$0.00");
+  await waitUntil(async () => (await popup.locator('.site-card[data-site-id="jarvis"] .site-card-usage').textContent()) === "$0.00");
   assert.equal((await worker.evaluate(() => chrome.tabs.query({ url: "https://jarvisai.to/*" }))).length, 0);
   assert.deepEqual(perksActions, []);
   assert.deepEqual((await state()).sites.jarvis.completed, {});
@@ -519,8 +570,8 @@ try {
   await popup.reload();
   await waitUntil(async () => (await popup.locator("#access-token").inputValue()) === "JARVIS_RENEWED");
   await popup.locator("#check-now").click();
-  await waitUntil(async () => (await popup.locator("#quota-change").textContent()) === "+$15.50");
-  assert.equal(await popup.locator("#balance").textContent(), "$25.75");
+  await waitUntil(async () => (await popup.locator('.site-card[data-site-id="jarvis"] .site-card-reward').textContent()) === "+$15.50");
+  assert.equal(await popup.locator('.site-card[data-site-id="jarvis"] .site-card-balance').textContent(), "$25.75");
   assert.equal((await state()).sites.jarvis.quotaRecords[0].reportedRewardQuota, 15.5 * 500_000);
   assert.equal((await state()).sites.jarvis.completed["407"], dayKey());
   await popup.locator("#check-now").click();
@@ -530,13 +581,15 @@ try {
 
   // Telegram may return only the check-in award, with the total in a later message.
   let platformBalance = 1234.56;
+  let platformUsername = "keyruo_website_user";
+  let platformEmail = "";
   await context.route(/^https:\/\/(?:www\.)?keyruo\.com\//, route => {
     const path = new URL(route.request().url()).pathname;
     assert.notEqual(path, "/dashboard");
     if (path === "/api/v1/auth/me") {
       assert.equal(route.request().method(), "GET");
       assert.equal(route.request().headers().authorization, "Bearer MOCK_KEYRUO");
-      return route.fulfill(json({ code: 0, data: { id: 50, balance: platformBalance } }));
+      return route.fulfill(json({ code: 0, data: { id: 50, username: platformUsername, email: platformEmail, balance: platformBalance } }));
     }
     return route.fulfill({ contentType: "text/html", body: `<script>
       if (${platformBalance === null}) localStorage.removeItem('auth_token');
@@ -558,7 +611,8 @@ try {
   await chat.goto("https://web.telegram.org/k/#@keyruobot");
   await popup.bringToFront();
   await chooseSite("keyruo");
-  await waitUntil(async () => (await popup.locator("#site-host").textContent()).includes("KEY RUO"));
+  await waitUntil(async () => (await popup.locator("#detail-site-name").textContent()).includes("KEY RUO"));
+  assert.equal(await popup.locator("#detail-site-host").textContent(), "www.keyruo.com");
   await popup.locator('.site-card[data-site-id="keyruo"]').waitFor();
   assert.equal((await state()).sites.keyruo.history.length, 0);
   await waitUntil(() => popup.locator("#locale-select").isEnabled());
@@ -572,14 +626,13 @@ try {
   await waitUntil(async () => await popup.locator(".site-card").first().getAttribute("data-site-id") === "keyruo");
   assert.equal((await state()).sites.keyruo.history.length, 0);
   await popup.locator("#refresh-balance").click();
-  await waitUntil(async () => (await popup.locator("#refresh-balance").isEnabled()) && (await popup.locator("#balance").textContent()) === "$1,234.56");
+  await waitUntil(async () => (await popup.locator("#refresh-balance").isEnabled())
+    && (await popup.locator('.site-card[data-site-id="keyruo"] .site-card-balance').textContent()) === "$1,234.56");
   assert.equal(await popup.locator("#status-title").textContent(), "等待本轮签到");
-  assert.equal(await popup.locator("#balance-label").textContent(), "平台余额");
-  assert.equal(await popup.locator("#balance").textContent(), "$1,234.56");
   assert.equal(await popup.locator('[data-site-id="keyruo"] .site-card-balance').textContent(), "$1,234.56");
-  assert.equal(await popup.locator("#quota-records td").count(), 0, "官网余额刷新不应生成 Telegram 签到额度记录");
   assert.equal((await state()).sites.keyruo.quotaRecords.length, 0);
   assert.equal((await state()).sites.keyruo.platformBalance.quota, 617_280_000);
+  assert.equal(await popup.locator("#account").textContent(), platformUsername);
   platformBalance = 0;
   await chat.locator(".chat.active").evaluate((el, date) => {
     const reply = document.createElement("div");
@@ -589,27 +642,33 @@ try {
     el.append(reply);
   }, dayKey());
   await popup.locator("#check-now").click();
-  await waitUntil(async () => (await popup.locator("#balance").textContent()) === "$0.00"
-    && (await popup.locator("#quota-after").textContent()) === "1,250 积分"
-    && (await popup.locator("#quota-change").textContent()) === "+300 积分");
-  assert.equal(await popup.locator("#balance-label").textContent(), "平台余额");
-  assert.equal(await popup.locator("#change-label").textContent(), "签到奖励");
-  assert.equal(await popup.locator("#quota-change").textContent(), "+300 积分");
-  assert.equal(await popup.locator("#quota-after").textContent(), "1,250 积分");
+  await waitUntil(async () => (await popup.locator('[data-site-id="keyruo"] .site-card-reward').textContent()) === "+300 积分");
+  await waitUntil(() => popup.locator("#refresh-balance").isEnabled());
+  assert.equal(await popup.locator("#account").textContent(), platformUsername);
+  assert.notEqual((await state()).sites.keyruo.account.id, "50");
+  await popup.reload();
+  await waitUntil(async () => (await popup.locator("#account").textContent()) === platformUsername);
+  platformUsername = "";
+  platformEmail = "keyruo@example.com";
+  await popup.locator("#refresh-balance").click();
+  await waitUntil(async () => (await popup.locator("#account").textContent()) === platformEmail
+    && await popup.locator("#refresh-balance").isEnabled());
+  platformEmail = "";
+  await popup.locator("#refresh-balance").click();
+  await waitUntil(async () => (await popup.locator("#account").textContent()) === "KEY RUO #50"
+    && await popup.locator("#refresh-balance").isEnabled());
   await chat.locator("#reply").evaluate(el => el.remove());
   platformBalance = null;
   await popup.locator("#refresh-balance").click();
-  await waitUntil(async () => (await popup.locator("#balance").textContent()) === "请登录 KEY RUO 官网" && await popup.locator("#refresh-balance").isEnabled());
-  assert.equal(await popup.locator("#status-title").textContent(), "今日已完成签到");
-  assert.equal(await popup.locator("#platform-link").getAttribute("href"), "https://www.keyruo.com/dashboard");
-  assert.equal(await popup.locator("#quota-after").textContent(), "1,250 积分");
-  assert.equal(await popup.locator("#quota-change").textContent(), "+300 积分");
+  await waitUntil(async () => await popup.locator("#refresh-balance").isEnabled());
+  assert.equal(await popup.locator("#status-title").textContent(), "今日已签到");
+  assert.equal(await popup.locator("#account").textContent(), "请登录 KEY RUO 官网");
   assert.equal((await worker.evaluate(() => chrome.tabs.query({ url: "https://*.keyruo.com/*" }))).length, 0);
   assert.equal(await chat.locator("button").getAttribute("data-clicked"), null);
   await chat.close();
   const keyRuoRecords = (await state()).sites.keyruo.quotaRecords;
   await setSiteEnabled("keyruo", false);
-  await waitUntil(async () => (await popup.locator("#site-host").textContent()).includes("anyrouter.top"));
+  await waitUntil(async () => (await popup.locator("#detail-site-host").textContent()).includes("anyrouter.top"));
   assert.equal(await popup.locator(".site-card").count(), 1);
   assert.equal(await popup.locator('.site-card[data-site-id="keyruo"]').count(), 0);
   assert.equal(await popup.locator('.site-card[data-selected="true"]').getAttribute("data-site-id"), "anyrouter");
@@ -621,8 +680,12 @@ try {
     await waitUntil(async () => await popup.locator("html").getAttribute("lang") === locale && await popup.locator("#locale-select").isEnabled());
     for (const width of widths) {
       await popup.setViewportSize({ width, height: 900 });
-      const layout = await popup.evaluate(() => ({ scroll: document.documentElement.scrollWidth, viewport: window.innerWidth }));
-      assert.ok(layout.scroll <= layout.viewport, `Horizontal overflow at ${width}px (${locale})`);
+      for (const tab of ["overview", "models", "account"]) {
+        await popup.locator(`#tab-${tab}`).click();
+        const layout = await popup.evaluate(() => ({ scroll: document.documentElement.scrollWidth, viewport: window.innerWidth }));
+        assert.ok(layout.scroll <= layout.viewport, `Horizontal overflow in ${tab} at ${width}px (${locale})`);
+      }
+      await popup.locator("#tab-overview").click();
       await popup.locator("#site-manager-toggle").click();
       const managerLayout = await popup.evaluate(() => ({ scroll: document.documentElement.scrollWidth, viewport: window.innerWidth }));
       assert.ok(managerLayout.scroll <= managerLayout.viewport, `Manager overflow at ${width}px (${locale})`);
@@ -634,10 +697,11 @@ try {
   console.log(JSON.stringify({ extensionLoaded: true, manualCheckin: true, duplicatePrevented: true,
     temporaryTabClosed: true, userTabRetained: true, expiredLoginHandled: true,
     settingsPersisted: true, threeLanguages: true, customSiteOrder: true, siteManagement: true, manualBatchOnly: true, verificationHandled: true,
-    dailyQuotaLedger: true, pendingCreditHandled: true, readonlyBalanceRefresh: true,
+    detailTabs: true, modelSummaryAndEditor: true, modelSearch: true, modelCopyWithSavedKey: true, keyRuoWebsiteHost: true, keyRuoWebsiteAccount: true,
+    cardMetrics: true, localQuotaRecordsRetained: true, pendingCreditHandled: true, readonlyBalanceRefresh: true,
     preExistingWebsiteCheckinHandled: true, openMindsDailyClaim: true, jarvisDailyClaim: true, keyRuoPoints: true, keyboardTabStops: tabStops,
     widths, pageErrors: errors,
-    screenshots: ["popup-empty.png", "popup-success.png", "popup-login.png", "popup-verification.png"] }, null, 2));
+    screenshots: ["popup-empty.png", "popup-model-api.png", "popup-success.png", "popup-login.png", "popup-verification.png"] }, null, 2));
 } finally {
   await context.close();
   rmSync(profile, { recursive: true, force: true });

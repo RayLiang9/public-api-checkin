@@ -37,6 +37,24 @@ test("KEY RUO 余额通过认证只读用户接口读取，并校验用户与余
   assert.equal(calls[0].init.headers["X-User-UI-Request"], "1");
 });
 
+test("KEY RUO 账号显示优先使用官网用户名、昵称或完整邮箱，探测与刷新保持一致", async () => {
+  for (const [profile, expected] of [
+    [{ username: " alice ", email: "alice@example.com" }, "alice"],
+    [{ username: "  ", display_name: "Alice" }, "Alice"],
+    [{ username: "", nickname: "昵称" }, "昵称"],
+    [{ username: "", email: "alice@example.com" }, "alice@example.com"],
+    [{ username: 42 }, ""]
+  ]) {
+    for (const identityOnly of [false, true]) {
+      const { result, calls } = await run([{ body: { code: 0, data: { id: 42, balance: 5, ...profile } } }],
+        "ACCESS_TOKEN", { identityOnly });
+      assert.deepEqual(result.account, { id: "42", username: expected });
+      assert.equal(calls.length, 1);
+      assert.equal(JSON.stringify(result).includes("ACCESS_TOKEN"), false);
+    }
+  }
+});
+
 test("KEY RUO 今日官网扣费独立于积分，统计不可用不影响余额，身份探测不查询用量", async () => {
   for (const cost of [0, "1.25", null]) {
     const { result, calls } = await run([

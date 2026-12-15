@@ -73,7 +73,7 @@ test("New API 今日消耗只汇总 type=2 当天日志，统计失败不影响�
 async function simulate(responses, options = {}, overrides = {}) {
   const requests = [];
   const context = {
-    Date: TestDate, setTimeout, clearTimeout, AbortController,
+    Date: TestDate, setTimeout, clearTimeout, AbortController, AbortSignal,
     navigator: { locks: { request: (_name, _opts, fn) => fn() } },
     location: { origin: "https://anyrouter.top" },
     document: {
@@ -157,7 +157,8 @@ test("贾维斯达到上限只计连签，缺少回执不能认定成功", async
 });
 
 async function openMinds(status, label, {
-  operation = "checkin", message = "", pathname = "/custom/claim", search = "?user_id=42", src = `/claim/${search}`, userId
+  operation = "checkin", message = "", pathname = "/custom/claim", search = "?user_id=42", src = `/claim/${search}`, userId,
+  profile, token, apiProfile
 } = {}) {
   const site = getSite("openminds");
   const button = { textContent: label, disabled: label !== "领取", click: () => assert.fail("unexpected click") };
@@ -169,14 +170,59 @@ async function openMinds(status, label, {
     location: { origin: site.origin, pathname: "/claim/", search },
     querySelector: selector => elements[selector]
   } };
-  const { result, requests } = await simulate([], { site, operation }, {
+  const { result, requests } = await simulate(token ? [{ body: { code: 0, data: apiProfile } }] : [], { site, operation }, {
     URL, URLSearchParams, location: { origin: site.origin, pathname },
-    localStorage: { getItem: key => key === "auth_user" && userId ? JSON.stringify({ id: userId }) : null },
+    localStorage: { getItem: key => key === "auth_user" ? JSON.stringify(profile ?? (userId ? { id: userId } : null))
+      : key === "auth_token" ? token : null },
     document: { body: { innerText: "每日领取" }, querySelector: () => frame }
   });
-  assert.equal(requests.length, 0);
+  assert.equal(requests.length, token ? 1 : 0);
+  if (token) {
+    assert.equal(requests[0].init.method, "GET");
+    assert.equal(requests[0].url, `${site.origin}/api/v1/auth/me`);
+    assert.equal(JSON.stringify(result).includes(token), false);
+  }
   return result;
 }
+
+test("OpenMinds 领取页显示同账号官网资料中的用户名或完整邮箱", async () => {
+  for (const [profile, expected] of [
+    [{ id: 42, username: "alice" }, "alice"],
+    [{ id: 42, username: "", email: "alice@example.com" }, "alice@example.com"],
+    [{ id: 42, username: "  ", nickname: "Alice" }, "Alice"]
+  ]) {
+    const result = await openMinds("可领 $1.00", "领取", { operation: "probe", profile });
+    assert.equal(result.account.username, expected);
+    assert.equal(result.account.id, "42");
+  }
+  const result = await openMinds("可领 $1.00", "领取", {
+    operation: "probe", token: "PRIVATE_PROFILE_TOKEN", profile: { id: 42, username: "old_name" },
+    apiProfile: { id: 42, username: "", email: "current@example.com", access_token: "UNRELATED_SECRET" }
+  });
+  assert.equal(result.account.username, "current@example.com");
+  assert.equal(JSON.stringify(result).includes("UNRELATED_SECRET"), false);
+  const conflict = await openMinds("可领 $1.00", "领取", {
+    token: "PRIVATE_PROFILE_TOKEN", apiProfile: { id: 43, username: "another_account" }
+  });
+  assert.equal(conflict.status, "account_changed");
+  assert.equal(conflict.account, undefined);
+  const unavailable = await openMinds("可领 $1.00", "领取", {
+    operation: "probe", token: "PRIVATE_PROFILE_TOKEN", profile: { id: 42, username: "alice" }
+  });
+  assert.equal(unavailable.status, "ready");
+  assert.equal(unavailable.account.username, "alice");
+});
+
+test("OpenMinds 令牌刷新账号使用完整邮箱", async () => {
+  const site = { ...getSite("openminds"), protocol: "sub2api-user-checkin" };
+  const { result } = await simulate([
+    { body: { code: 0, data: { id: 42, username: "", email: "alice@example.com", balance: 5 } } }
+  ], { site, operation: "probe", identityOnly: true }, {
+    location: { origin: site.origin },
+    localStorage: { getItem: key => key === "auth_token" ? "PRIVATE_TOKEN" : null }
+  });
+  assert.deepEqual(result.account, { id: "42", username: "alice@example.com" });
+});
 
 test("OpenMinds 已领只记录实际补入额度，不将目标额度当作奖励", async () => {
   const result = await openMinds("今日额度已补满 $200昨天剩 $75.27，今天补了 $124.73", "明天再来");

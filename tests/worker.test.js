@@ -71,6 +71,26 @@ function fakeBrowser({ initial = {}, tabs = [], results = [success], hold, activ
 
 const popupSender = { url: "chrome-extension://test-extension/popup/popup.html" };
 
+test("复制模型密钥仅允许弹窗按站点读取，密钥不进入公开状态", async () => {
+  const mock = fakeBrowser();
+  const worker = createWorker(mock.api, { fetch: async () => Response.json({ data: [{ id: "test-model" }] }) });
+  const getKey = (siteId, sender = popupSender) => worker.handleMessage({ type: "GET_MODEL_API_KEY", siteId }, sender);
+  assert.deepEqual(await getKey("anyrouter"), { key: "" });
+  await worker.handleMessage({ type: "SAVE_MODEL_API", siteId: "anyrouter",
+    config: { endpoint: "https://anyrouter.top/v1", key: "sk-COPY_TEST_SECRET" } }, popupSender);
+  assert.deepEqual(await getKey("anyrouter"), { key: "sk-COPY_TEST_SECRET" });
+  assert.deepEqual(await getKey("xingchi"), { key: "" });
+  assert.doesNotMatch(JSON.stringify(await worker.snapshot()), /sk-COPY_TEST_SECRET/);
+  assert.doesNotMatch(JSON.stringify(mock.store[STORAGE_KEY]), /sk-COPY_TEST_SECRET/);
+  for (const sender of [{}, { url: "https://anyrouter.top/" }, { url: "chrome-extension://other/popup/popup.html" }]) {
+    await assert.rejects(getKey("anyrouter", sender));
+  }
+  await assert.rejects(getKey("unknown-site"));
+  await worker.handleMessage({ type: "CLEAR_MODEL_API", siteId: "anyrouter" }, popupSender);
+  assert.deepEqual(await getKey("anyrouter"), { key: "" });
+  assert.equal(mock.calls.created.length, 0);
+});
+
 test("批量刷新按已选顺序只读查询，保存账号用量，不更改签到完成记录", async () => {
   const mock = fakeBrowser({
     initial: { settings: { siteEnabled: { anyrouter: true, xingchi: true }, siteOrder: ["xingchi", "anyrouter"] } },
@@ -141,6 +161,7 @@ test("账号令牌独立保存，验证、刷新、签到都直连指定站点�
     assert.equal(calls.length, 3);
     if (site.id === "keyruo") {
       assert.equal(state.sites.keyruo.platformBalance.quota, 0);
+      assert.deepEqual(state.sites.keyruo.platformBalance.account, { id: "12", username: "" });
       assert.equal(state.sites.keyruo.account, null);
       assert.equal(state.sites.keyruo.history.length, 0);
     } else {
@@ -666,21 +687,29 @@ test("Telegram 机器人站点不劫持用户其他聊天标签页，而是创�
 
 test("KEY RUO 刷新额度始终只访问官网，保留 Telegram 签到状态和历史", async () => {
   const account = { id: "778899", username: "tg_778899" };
+  const websiteAccount = { id: "50", username: "website_user" };
   const day = "2026-11-09";
   const mock = fakeBrowser({
     initial: { sites: { keyruo: {
       account, completed: {}, lastResult: { status: "already", account, day }, quotaRecords: []
     } } },
     tabs: [{ id: 7, url: "https://keyruo.com/dashboard" }],
-    results: [{ status: "ready", quota: 1_500_000 }, { status: "unavailable" }]
+    results: [{ status: "ready", quota: 1_500_000, account: websiteAccount }, { status: "unavailable" }]
   });
   const worker = createWorker(mock.api, { now: () => timestamp, sleep: async () => {} });
   const before = (await worker.snapshot()).sites.keyruo;
   const refresh = async () => (await worker.runCheckin({ siteId: "keyruo", operation: "probe" })).sites.keyruo;
   const first = await refresh();
   assert.equal(first.platformBalance.quota, 1_500_000);
+  assert.deepEqual(first.platformBalance.account, websiteAccount);
+  assert.deepEqual(first.account, account);
+  const reloaded = await createWorker(mock.api, { now: () => timestamp }).snapshot();
+  assert.deepEqual(reloaded.sites.keyruo.platformBalance.account, websiteAccount);
+  assert.deepEqual(reloaded.sites.keyruo.account, account);
   const second = await refresh();
   assert.equal(second.platformBalance.status, "unavailable");
+  assert.equal(second.platformBalance.account, undefined);
+  assert.deepEqual(second.account, account);
   assert.deepEqual(second.lastResult, before.lastResult);
   assert.deepEqual(second.quotaRecords, before.quotaRecords);
   assert.equal(mock.calls.execute.length, 2, "官网刷新不应执行 Telegram 页面脚本");

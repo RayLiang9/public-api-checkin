@@ -2,10 +2,11 @@
   "manifest_version": 3,
   "default_locale": "zh_CN",
   "name": "__MSG_extName__",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "description": "__MSG_extDescription__",
   "minimum_chrome_version": "120",
-  "permissions": ["storage", "scripting"],
+  "permissions": ["storage", "scripting", "clipboardWrite"],
+  "optional_host_permissions": ["https://*/*", "http://localhost/*", "http://127.0.0.1/*"],
   "host_permissions": [
     "https://anyrouter.top/*",
     "https://sub.omniai.cc/*",

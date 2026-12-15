@@ -54,95 +54,115 @@
 
       <p id="feedback" class="feedback" role="status" aria-live="polite" hidden></p>
       <div id="site-details" hidden>
+      <div class="detail-heading"><h2 id="detail-site-name"></h2><span id="detail-site-host"></span></div>
+      <p class="detail-account"><span data-i18n="ui.labelAccount">当前账号</span><span id="account">—</span></p>
+      <nav class="detail-tabs" role="tablist" data-i18n-aria-label="ui.detailTabs">
+        <button id="tab-overview" type="button" role="tab" aria-selected="true" aria-controls="panel-overview" data-tab="overview" data-i18n="ui.tabOverview">概览</button>
+        <button id="tab-models" type="button" role="tab" aria-selected="false" aria-controls="panel-models" tabindex="-1" data-tab="models" data-i18n="ui.tabModels">模型 API</button>
+        <button id="tab-account" type="button" role="tab" aria-selected="false" aria-controls="panel-account" tabindex="-1" data-tab="account" data-i18n="ui.tabAccount">账号设置</button>
+      </nav>
+      <section id="panel-overview" class="detail-panel" role="tabpanel" aria-labelledby="tab-overview" tabindex="0">
       <section class="status-panel" id="status-panel" aria-labelledby="status-title" aria-busy="true" data-status="loading">
         <div class="status-top">
           <div class="status-heading">
             <span class="status-mark" id="status-mark" aria-hidden="true">·</span>
             <h2 id="status-title" data-i18n="ui.loadingTitle">正在读取状态</h2>
           </div>
+          <button id="refresh-balance" class="link-btn" type="button" data-i18n="ui.refreshBalance">刷新额度</button>
         </div>
         <p id="status-message" role="status" aria-live="polite" data-i18n="ui.loadingMessage">连接当前浏览器的签到记录。</p>
-        <dl class="account-data">
-          <div><dt data-i18n="ui.labelSite">当前站点</dt><dd id="site-host">—</dd></div>
-          <div><dt data-i18n="ui.labelAccount">当前账号</dt><dd id="account">—</dd></div>
-          <div><dt><span id="balance-label" data-i18n="ui.labelLatestBalance">最近余额</span> <a id="platform-link" target="_blank" rel="noopener noreferrer" hidden></a></dt><dd id="balance">—</dd></div>
-          <div><dt data-i18n="ui.todayUsage">今日用量</dt><dd id="today-usage">—</dd></div>
-        </dl>
-        <dl id="quota-comparison" class="quota-comparison" data-i18n-aria-label="ui.quotaComparisonAria" aria-label="本轮签到额度变化">
-          <div><dt data-i18n="ui.labelBefore">签到前</dt><dd id="quota-before">—</dd></div>
-          <div><dt id="after-label" data-i18n="ui.labelAfter">核对后</dt><dd id="quota-after">—</dd></div>
-          <div><dt id="change-label" data-i18n="ui.labelChange">余额变动</dt><dd id="quota-change">—</dd></div>
-        </dl>
-        <div class="quota-update"><span id="quota-checked" data-i18n="ui.noQuotaRecords">尚无额度记录</span><button id="refresh-balance" type="button" data-i18n="ui.refreshBalance">刷新额度</button></div>
-        <p id="balance-note" class="balance-note" hidden></p>
-      </section>
-
-      <details class="credentials-panel token-panel" id="token-panel" hidden>
-        <summary><span data-i18n="ui.tokenDetect">探测凭据</span> · <span id="token-status"></span></summary>
-        <p class="credentials-hint" id="token-hint"></p>
-        <p class="credentials-hint" id="probe-result" role="status" hidden></p>
-        <button id="token-detect" type="button" class="button small secondary" data-i18n="ui.tokenDetect"></button>
-        <button id="token-manual" type="button" class="link-btn" aria-controls="token-form" data-i18n="ui.tokenManual" hidden></button>
-        <p class="credentials-hint" id="token-help"></p>
-        <form id="token-form" class="credentials-form" autocomplete="off">
-          <input id="access-token" type="password" autocomplete="off" spellcheck="false" required data-i18n-aria-label="ui.tokenTitle" data-i18n-placeholder="ui.tokenTitle">
-          <div class="cred-form-actions">
-            <button id="token-save" type="submit" class="button small primary" data-i18n="ui.tokenSave"></button>
-            <button id="token-clear" type="button" class="button small secondary" data-i18n="ui.tokenClear" hidden></button>
-          </div>
-        </form>
-        <p class="credentials-hint" id="token-error" role="alert" hidden></p>
-      </details>
-
-      <section class="credentials-panel" id="credentials-panel" aria-labelledby="credentials-title" hidden>
-        <div class="credentials-head">
-          <div>
-            <h2 id="credentials-title" data-i18n="ui.credentialsTitleDefault">重登签到凭据</h2>
-            <p class="credentials-hint" id="credentials-hint" data-i18n="ui.credentialsHint">该站需退出并重新登录才会发放 $25；凭据仅存在本机扩展存储中。</p>
-          </div>
-          <span class="cred-badge" id="cred-badge" data-i18n="ui.credNotSet">未配置</span>
-        </div>
-        <div class="credentials-saved" id="credentials-saved" hidden>
-          <span id="cred-username-display">—</span>
-          <div class="cred-actions">
-            <button id="cred-edit" type="button" class="link-btn" data-i18n="ui.edit">修改</button>
-            <button id="cred-clear" type="button" class="link-btn danger" data-i18n="ui.clear">清除</button>
-          </div>
-        </div>
-        <form id="credentials-form" class="credentials-form" autocomplete="off">
-          <input id="cred-username" type="text" data-i18n-placeholder="ui.credUsernamePlaceholder" placeholder="用户名或邮箱（例如 user@example.com）" autocomplete="username" required>
-          <input id="cred-password" type="password" data-i18n-placeholder="ui.credPasswordPlaceholder" placeholder="登录密码（仅存本机，不展示明文）" autocomplete="current-password" required>
-          <div class="cred-form-actions">
-            <button id="cred-save" type="submit" class="button small primary" data-i18n="ui.saveCredentials">保存凭据</button>
-            <button id="cred-cancel" type="button" class="button small secondary" hidden data-i18n="ui.cancel">取消</button>
-          </div>
-        </form>
+        <button id="account-help" class="link-btn" type="button" data-i18n="ui.manageAccount" hidden>检查账号连接</button>
       </section>
 
       <div class="actions">
         <button id="check-now" class="button primary" type="button" disabled>
           <svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true"><path d="M15.8 7A6 6 0 1 0 16 12M16 3v4h-4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
-          <span id="check-label" data-i18n="ui.checkNowDefault">签到或核对</span>
+          <span id="check-label">立即签到</span>
         </button>
-        <button id="open-console" class="button secondary" type="button"><span id="open-console-label" data-i18n="ui.openCheckinPage">打开签到页</span> <span aria-hidden="true">↗</span></button>
+        <button id="open-console" class="link-btn" type="button"><span id="open-console-label" data-i18n="ui.openCheckinPage">打开签到页</span> <span aria-hidden="true">↗</span></button>
       </div>
 
-      <section class="ledger-section" aria-labelledby="ledger-title">
-        <div class="section-heading"><h2 id="ledger-title" data-i18n="ui.ledgerTitle">每日额度记录</h2><span id="ledger-site-label" data-i18n="ui.ledgerCountDefault">最近 30 条</span></div>
-        <p class="empty-state" id="empty-ledger" data-i18n="ui.emptyLedger">签到前后余额会按周期保存在本机。</p>
-        <div class="ledger-scroll" tabindex="0" role="region" data-i18n-aria-label="ui.ledgerScrollAria" aria-label="每日额度记录，可滚动查看">
-          <table class="ledger-table">
-            <thead><tr><th scope="col" data-i18n="ui.colDate">日期</th><th scope="col" data-i18n="ui.colBefore">签到前</th><th scope="col" data-i18n="ui.colAfter">核对后</th><th scope="col" id="change-column" data-i18n="ui.colChange">余额变动</th></tr></thead>
-            <tbody id="quota-records"></tbody>
-          </table>
+      </section>
+
+      <section id="panel-models" class="detail-panel" role="tabpanel" aria-labelledby="tab-models" tabindex="0" hidden>
+        <div id="model-panel">
+          <div class="section-heading"><h2 data-i18n="ui.tabModels">模型 API</h2><span id="model-config-status" class="cred-badge"></span></div>
+          <p id="model-hint" class="credentials-hint"></p>
+          <p id="model-feedback" class="model-feedback" role="status" aria-live="polite" hidden></p>
+          <div id="model-saved-summary" class="model-saved-summary" hidden>
+            <div class="model-saved-row"><span data-i18n="ui.modelsEndpoint">API 端点</span><code id="model-saved-endpoint"></code><button id="model-copy-saved-endpoint" class="link-btn" type="button" data-i18n="ui.modelsCopyEndpoint">复制端点</button></div>
+            <div class="model-saved-row"><span data-i18n="ui.modelsKey">API Key</span><code>••••••••••••••••</code><button id="model-copy-saved-key" class="link-btn" type="button" data-i18n="ui.modelsCopyKey">复制密钥</button></div>
+            <button id="model-edit" class="link-btn" type="button" data-i18n="ui.modelsEdit">修改配置</button>
+          </div>
+          <div id="model-editor" class="model-editor">
+            <button id="model-discover" class="button small secondary" type="button" data-i18n="ui.modelsDiscover">自动识别 API 配置</button>
+            <select id="model-choice" hidden data-i18n-aria-label="ui.modelsChooseKey"></select>
+            <form id="model-form" class="credentials-form" autocomplete="off">
+              <label for="model-endpoint" data-i18n="ui.modelsEndpoint">API 端点</label>
+              <div class="model-input-row">
+                <input id="model-endpoint" type="url" required spellcheck="false" autocomplete="url" data-i18n-placeholder="ui.modelsEndpointPlaceholder" data-i18n-aria-label="ui.modelsEndpoint">
+                <button id="model-copy-endpoint" class="link-btn" type="button" data-i18n="ui.modelsCopyEndpoint">复制端点</button>
+              </div>
+              <label for="model-key" data-i18n="ui.modelsKey">API Key</label>
+              <div class="model-input-row">
+                <input id="model-key" type="password" autocomplete="off" spellcheck="false" data-i18n-placeholder="ui.modelsKeyPlaceholder" data-i18n-aria-label="ui.modelsKey">
+                <button id="model-copy-key" class="link-btn" type="button" data-i18n="ui.modelsCopyKey">复制密钥</button>
+              </div>
+              <div class="cred-form-actions">
+                <button id="model-save" class="button small primary" type="submit" data-i18n="ui.modelsSave">验证并保存</button>
+                <button id="model-cancel" class="button small secondary" type="button" data-i18n="ui.cancel" hidden>取消</button>
+              </div>
+              <button id="model-clear" class="link-btn danger" type="button" data-i18n="ui.modelsClear" hidden>清除配置</button>
+            </form>
+          </div>
+          <section class="model-catalog" aria-labelledby="model-catalog-title">
+            <div class="section-heading"><h2 id="model-catalog-title"><span data-i18n="ui.modelsTitle">支持的模型</span> <span id="model-count"></span></h2><button id="model-refresh" class="link-btn" type="button" data-i18n="ui.modelsRefresh">刷新列表</button></div>
+            <input id="model-search" class="search-input" type="search" autocomplete="off" data-i18n-placeholder="ui.modelsSearch" data-i18n-aria-label="ui.modelsSearch">
+            <p id="model-empty" class="empty-state"></p>
+            <ul id="model-list" class="model-list"></ul>
+          </section>
         </div>
       </section>
 
-      <details class="history-section">
-        <summary data-i18n="ui.historyTitle">最近执行记录</summary>
-        <p class="empty-state" id="empty-history" data-i18n="ui.emptyHistory">首次签到后，结果会显示在这里。</p>
-        <ol id="history" class="history-list"></ol>
-      </details>
+      <section id="panel-account" class="detail-panel" role="tabpanel" aria-labelledby="tab-account" tabindex="0" hidden>
+        <section class="account-connection" id="token-panel" aria-labelledby="connection-title">
+          <div class="section-heading"><h2 id="connection-title" data-i18n="ui.accountConnection">账号连接</h2><span id="token-status"></span></div>
+          <p class="credentials-hint" id="token-hint"></p>
+          <p class="credentials-hint" id="probe-result" role="status" hidden></p>
+          <div class="connection-actions">
+            <button id="token-detect" type="button" class="button small secondary" data-i18n="ui.accountDetect">重新识别账号</button>
+            <button id="token-manual" type="button" class="link-btn" aria-expanded="false" aria-controls="token-manual-panel" data-i18n="ui.accountManual">管理访问令牌</button>
+          </div>
+          <div id="token-manual-panel" hidden>
+            <p class="credentials-hint" id="token-help"></p>
+            <p class="credentials-hint" data-i18n="ui.accountKeySeparation">账号访问令牌用于签到与余额查询；模型 API Key 请在「模型 API」中配置。</p>
+            <form id="token-form" class="credentials-form" autocomplete="off">
+              <label for="access-token" data-i18n="ui.tokenTitle">账号访问令牌</label>
+              <input id="access-token" type="password" autocomplete="off" spellcheck="false" required data-i18n-aria-label="ui.tokenTitle" data-i18n-placeholder="ui.tokenTitle">
+              <div class="cred-form-actions">
+                <button id="token-save" type="submit" class="button small primary" data-i18n="ui.tokenSave"></button>
+                <button id="token-clear" type="button" class="button small secondary" data-i18n="ui.tokenClear" hidden></button>
+              </div>
+            </form>
+          </div>
+          <p class="credentials-hint" id="token-error" role="alert" hidden></p>
+        </section>
+        <section class="credentials-panel" id="credentials-panel" aria-labelledby="credentials-title" hidden>
+          <div class="credentials-head">
+            <div><h2 id="credentials-title" data-i18n="ui.credentialsTitleDefault">重登签到凭据</h2><p class="credentials-hint" id="credentials-hint" data-i18n="ui.credentialsHint"></p></div>
+            <span class="cred-badge" id="cred-badge" data-i18n="ui.credNotSet">未配置</span>
+          </div>
+          <div class="credentials-saved" id="credentials-saved" hidden>
+            <span id="cred-username-display">—</span>
+            <div class="cred-actions"><button id="cred-edit" type="button" class="link-btn" data-i18n="ui.edit">修改</button><button id="cred-clear" type="button" class="link-btn danger" data-i18n="ui.clear">清除</button></div>
+          </div>
+          <form id="credentials-form" class="credentials-form" autocomplete="off">
+            <input id="cred-username" type="text" data-i18n-placeholder="ui.credUsernamePlaceholder" autocomplete="username" required>
+            <input id="cred-password" type="password" data-i18n-placeholder="ui.credPasswordPlaceholder" autocomplete="current-password" required>
+            <div class="cred-form-actions"><button id="cred-save" type="submit" class="button small primary" data-i18n="ui.saveCredentials">保存凭据</button><button id="cred-cancel" type="button" class="button small secondary" hidden data-i18n="ui.cancel">取消</button></div>
+          </form>
+        </section>
+      </section>
       </div>
     </main>
 

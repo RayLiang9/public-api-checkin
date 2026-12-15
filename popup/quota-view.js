@@ -26,6 +26,18 @@ export function describeCredit(record, currency = "USD") {
   return { ...evidence, amount, title, detail, accepted, change };
 }
 
+export function describeCheckinReward(record, currency = "USD") {
+  const confirmed = record?.serverCheckedIn && ["success", "already"].includes(record.apiStatus);
+  const reward = record?.reportedRewardQuota;
+  if (confirmed && Number.isFinite(reward) && reward >= 0) {
+    return { text: reward > 0 ? formatQuotaChange(reward, currency) : t("ui.rewardNone"), confirmed: true, positive: reward > 0 };
+  }
+  const key = ["success", "already"].includes(record?.apiStatus)
+    ? (confirmed ? "ui.rewardUnknown" : "ui.rewardPending")
+    : "ui.rewardNoRecord";
+  return { text: t(key), confirmed: false, positive: false };
+}
+
 export function renderQuotaSummary(record, elements, currency = "USD") {
   const evidence = describeCredit(record, currency);
   elements.before.textContent = formatQuota(record?.beforeQuota, currency);
