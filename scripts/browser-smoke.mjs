@@ -245,7 +245,7 @@ try {
   assert.equal(await popup.locator("#model-key").inputValue(), "");
   assert.equal(await popup.locator("#model-list li").count(), 2);
   await popup.locator("#model-search").fill("beta");
-  assert.deepEqual(await popup.locator("#model-list li").allTextContents(), ["beta-code"]);
+  assert.deepEqual(await popup.locator("#model-list .model-name").allTextContents(), ["beta-code"]);
   await popup.locator("#model-search").fill("missing");
   assert.equal(await popup.locator("#model-empty").isVisible(), true);
   await popup.locator("#model-edit").click();

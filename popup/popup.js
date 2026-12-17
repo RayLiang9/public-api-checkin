@@ -16,6 +16,8 @@ let refreshingBalance = false;
 let refreshingAll = false;
 let editingCredSiteId = null;
 let modelBusy = false;
+let modelTestModel = null;
+const modelTestResults = new Map();
 let detailTab = "overview";
 let detailSiteId = null;
 let editingModel = false;
@@ -434,7 +436,15 @@ function modelErrorText(error) {
     model_site_tab_required: "modelErrorSiteTab",
     model_key_not_found: "modelErrorKeyNotFound",
     model_config_not_verified: "modelErrorNotVerified",
-    model_discovery_expired: "modelErrorDiscoveryExpired"
+    model_discovery_expired: "modelErrorDiscoveryExpired",
+    unsupported_responses: "modelErrorResponsesUnsupported",
+    response_failed: "modelTestFailed",
+    response_incomplete: "modelTestIncomplete",
+    model_test_timeout: "modelTestTimeout",
+    model_test_empty: "modelTestEmpty",
+    model_forbidden: "modelTestForbidden",
+    model_quota_exceeded: "modelTestQuota",
+    invalid_model: "modelErrorGeneric"
   })[error?.message] ?? "modelErrorGeneric";
   return t(`ui.${key}`);
 }
@@ -443,8 +453,13 @@ function renderModels(siteState, busy) {
   const panel = $("model-panel");
   const modelApi = siteState.modelApi ?? {};
   const changed = panel.dataset.site !== siteState.site.id;
+  const configuration = JSON.stringify([modelApi.endpoint, modelApi.updatedAt]);
+  if (panel.dataset.configuration !== configuration) modelTestResults.clear();
+  panel.dataset.configuration = configuration;
   if (changed) {
     editingModel = false;
+    modelTestModel = null;
+    modelTestResults.clear();
     panel.dataset.site = siteState.site.id;
     $("model-endpoint").value = modelApi.endpoint ?? "";
     $("model-key").value = "";
@@ -491,14 +506,56 @@ function renderModelList(models = currentState?.sites[currentState.selectedSiteI
   list.replaceChildren();
   for (const model of filtered) {
     const item = document.createElement("li");
-    item.textContent = model;
+    const name = document.createElement("span");
+    name.className = "model-name";
+    name.textContent = model;
+    const test = document.createElement("button");
+    test.className = "link-btn model-test";
+    test.type = "button";
+    test.textContent = modelTestModel === model ? t("ui.modelTesting") : t("ui.modelTest");
+    test.disabled = modelBusy || $("model-refresh").disabled || editingModel;
+    test.setAttribute("aria-busy", String(modelTestModel === model));
+    test.setAttribute("aria-label", t("ui.modelTestAria", { model }));
+    test.addEventListener("click", () => void testListedModel(model));
+    item.append(name, test);
+    const result = modelTestResults.get(`${currentState?.selectedSiteId}:${model}`);
+    if (result) {
+      const status = document.createElement("span");
+      status.setAttribute("role", "status");
+      status.className = `model-test-result${result.error ? " is-error" : ""}`;
+      status.textContent = result.error ? modelErrorText({ message: result.error })
+        : t("ui.modelTestSuccess", { time: result.durationMs });
+      item.append(status);
+    }
     list.append(item);
+  }
+}
+
+async function testListedModel(model) {
+  if (!currentState || modelBusy || $("model-refresh").disabled || editingModel) return;
+  const siteId = currentState.selectedSiteId;
+  modelBusy = true;
+  modelTestModel = model;
+  modelTestResults.delete(`${siteId}:${model}`);
+  render(currentState);
+  try {
+    const result = await send("TEST_MODEL", { siteId, model });
+    if (currentState.selectedSiteId !== siteId) return;
+    modelTestResults.set(`${siteId}:${model}`, { durationMs: result.durationMs });
+  } catch (error) {
+    if (currentState.selectedSiteId !== siteId) return;
+    modelTestResults.set(`${siteId}:${model}`, { error: error?.message || "network_error" });
+  } finally {
+    modelBusy = false;
+    modelTestModel = null;
+    if (currentState) render(currentState);
   }
 }
 
 $("model-search").addEventListener("input", () => renderModelList());
 $("model-edit").addEventListener("click", () => {
   editingModel = true;
+  modelTestResults.clear();
   render(currentState);
   $("model-endpoint").focus();
 });
@@ -631,6 +688,7 @@ $("model-copy-saved-key").addEventListener("click", () => void copyModelValue("k
 async function runModelRequest(type, extra = {}) {
   if (!currentState || modelBusy) return;
   const siteId = currentState.selectedSiteId;
+  if (type === "GET_MODELS") modelTestResults.clear();
   if (type === "DISCOVER_MODEL_API") $("model-choice").hidden = true;
   modelBusy = true;
   setModelFeedback(t(type === "DISCOVER_MODEL_API" ? "ui.modelsDetecting" : "ui.modelsLoading"));
@@ -681,6 +739,7 @@ $("model-refresh").addEventListener("click", () => void runModelRequest("GET_MOD
 $("model-form").addEventListener("submit", event => {
   event.preventDefault();
   if (!currentState || modelBusy) return;
+  modelTestResults.clear();
   const siteId = currentState.selectedSiteId;
   const endpoint = $("model-endpoint").value.trim();
   const key = $("model-key").value;
